@@ -7,6 +7,7 @@ import { HotelContext, scopeOf } from '../auth/hotel-context';
 import { HotelRole, PayoutStatus } from '@prisma/client';
 import { CreatePayoutDto } from './dto/create-payout.dto';
 import { UpdatePayoutStatusDto } from './dto/update-payout-status.dto';
+import { UpdateFeeDto } from './dto/update-fee.dto';
 import { RoutingInputDto } from './dto/routing-input.dto';
 
 @Controller('payouts')
@@ -25,6 +26,18 @@ export class PayoutsController {
   @Get('pending')
   async getPending(@CurrentHotel() hotel: HotelContext | null) {
     return this.payoutsService.getPendingPayouts(scopeOf(hotel));
+  }
+
+  @Get('fee-schedule')
+  feeSchedule() {
+    return this.payoutsService.feeSchedule();
+  }
+
+  /** Platform admin only (API key without a hotel member header). */
+  @Put('fee-schedule/:rail')
+  setFee(@Param('rail') rail: string, @Body() body: UpdateFeeDto, @CurrentHotel() hotel: HotelContext | null) {
+    if (hotel) throw new ForbiddenException('Only platform admin can change fees');
+    return this.payoutsService.setFee(rail, body);
   }
 
   @Post('route')

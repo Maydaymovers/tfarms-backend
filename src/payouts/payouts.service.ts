@@ -13,6 +13,7 @@ import { LedgerEntryType, Payout, PayoutStatus, Prisma, Rail, VendorStatus } fro
 import { PrismaService } from '../prisma/prisma.service';
 import { HotelScope } from '../auth/hotel-context';
 import { canTransition } from './payout-status';
+import { computeFee, netAmount } from './fees';
 import { QuickbooksService } from '../quickbooks/quickbooks.service';
 import { PaypalRejectedError, PaypalService } from '../paypal/paypal.service';
 
@@ -43,6 +44,19 @@ export class PayoutsService {
     private readonly paypal: PaypalService,
     private readonly quickbooks: QuickbooksService,
   ) {}
+
+  feeSchedule() {
+    return this.prisma.feeSchedule.findMany({ orderBy: { rail: 'asc' } });
+  }
+
+  async setFee(rail: string, dto: { percentBps?: number; flatFee?: string; minFee?: string; active?: boolean }) {
+    const r = parseEnumValue(rail, Rail, 'rail');
+    return this.prisma.feeSchedule.upsert({
+      where: { rail: r },
+      create: { rail: r, ...dto },
+      update: dto,
+    });
+  }
 
   async findAll(scope: HotelScope = {}): Promise<Payout[]> {
     return this.prisma.payout.findMany({ where: { ...scope } });
@@ -125,6 +139,12 @@ export class PayoutsService {
       hotelId = requestedHotelId; // vendor not in any hotel: stored as given, as before
     }
 
+    const feeRule = await this.prisma.feeSchedule.findUnique({ where: { rail: railValue } });
+    const feeAmount = computeFee(decimalAmount, feeRule);
+    if (feeAmount.gte(decimalAmount)) {
+      throw new BadRequestException(`Amount must be greater than the ${feeAmount.toFixed(2)} fee for this rail`);
+    }
+
     const keyScope = `payout:${hotelId ?? 'service'}`;
     const requestHash = createHash('sha256')
       .update(
@@ -152,6 +172,7 @@ export class PayoutsService {
             hotelId,
             vendorId,
             amount: decimalAmount,
+            feeAmount,
             rail: railValue,
             status: PayoutStatus.PENDING,
           },
@@ -210,7 +231,7 @@ export class PayoutsService {
     try {
       const batchId = await this.paypal.sendPayout({
         payoutId: id,
-        amount: payout.amount.toFixed(2),
+        amount: netAmount(payout).toFixed(2),
         currency: payout.currency,
         receiverEmail: vendor.paypalEmail,
       });
@@ -312,16 +333,20 @@ export class PayoutsService {
     if (type) {
       const exists = await this.prisma.ledgerEntry.findFirst({ where: { payoutId: id, type } });
       if (!exists) {
-        await this.prisma.ledgerEntry.create({
-          data: {
-            hotelId: payout.hotelId,
-            type,
-            amount: payout.amount,
-            currency: payout.currency,
-            vendorId: payout.vendorId,
-            payoutId: id,
-          },
+        const entry = (t: LedgerEntryType, amount: Prisma.Decimal) => ({
+          hotelId: payout.hotelId,
+          type: t,
+          amount,
+          currency: payout.currency,
+          vendorId: payout.vendorId,
+          payoutId: id,
         });
+        const rows = [entry(type, netAmount(payout))];
+        // Fee income is recorded once, when the payout completes. A later reversal returns the vendor amount only.
+        if (type === LedgerEntryType.PAYOUT_DEBIT && payout.feeAmount?.gt(0)) {
+          rows.push(entry(LedgerEntryType.PAYOUT_FEE, payout.feeAmount));
+        }
+        for (const data of rows) await this.prisma.ledgerEntry.create({ data });
       }
     }
     if (outcome === 'COMPLETED') {
@@ -400,3 +425,5 @@ const PAYPAL_ITEM_OUTCOME: Record<string, 'COMPLETED' | 'FAILED' | 'REVERSED'> =
   RETURNED: 'REVERSED',
   REFUNDED: 'REVERSED',
 };
+
+export { computeFee };
