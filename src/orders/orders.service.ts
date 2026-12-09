@@ -1,0 +1,184 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+import { OrderStatus, PayoutStatus, Prisma, Rail, VendorStatus } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import { HotelScope } from '../auth/hotel-context';
+import { PaypalService } from '../paypal/paypal.service';
+import { PayoutsService } from '../payouts/payouts.service';
+import { computeFee, netAmount } from '../payouts/fees';
+
+@Injectable()
+export class OrdersService {
+  private readonly log = new Logger(OrdersService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly paypal: PaypalService,
+    private readonly payouts: PayoutsService,
+  ) {}
+
+  private get returnUrl() {
+    return process.env.ORDER_RETURN_URL?.trim() || `${process.env.FRONTEND_ORIGIN || 'http://localhost:3000'}/payment-complete`;
+  }
+  private get cancelUrl() {
+    return process.env.ORDER_CANCEL_URL?.trim() || `${process.env.FRONTEND_ORIGIN || 'http://localhost:3000'}/payment-cancelled`;
+  }
+
+  /** Creates the order and its PayPal checkout. The hotel is sent to approvalUrl to pay. */
+  async create(
+    dto: { vendorId: string; amount: string; hotelId?: string; note?: string },
+    scope: HotelScope,
+  ): Promise<{ order: Prisma.OrderGetPayload<object>; approvalUrl: string }> {
+    const vendor = await this.prisma.vendor.findUnique({ where: { id: dto.vendorId } });
+    const hotelId = scope.hotelId ?? vendor?.hotelId ?? dto.hotelId;
+    if (!vendor || !hotelId) throw new NotFoundException(`Vendor ${dto.vendorId} not found`);
+    if (vendor.hotelId !== hotelId) {
+      throw new NotFoundException(`Vendor ${dto.vendorId} not found`);
+    }
+    if (vendor.status !== VendorStatus.ACTIVE) {
+      throw new UnprocessableEntityException('Vendor must be ACTIVE to be paid');
+    }
+    if (!vendor.paypalEmail) {
+      throw new UnprocessableEntityException('Vendor has no PayPal email on file');
+    }
+    const amount = new Prisma.Decimal(dto.amount);
+    // Refuse up front an order whose payout could not be created after the hotel has paid.
+    const rule = await this.prisma.feeSchedule.findUnique({ where: { rail: Rail.PAYPAL } });
+    const fee = computeFee(amount, rule);
+    if (fee.gte(amount)) {
+      throw new BadRequestException(`Amount must be greater than the ${fee.toFixed(2)} fee`);
+    }
+
+    const order = await this.prisma.order.create({
+      data: { hotelId, vendorId: vendor.id, amount, note: dto.note?.trim() || null },
+    });
+    const { paypalOrderId, approvalUrl } = await this.paypal.createCheckoutOrder({
+      orderId: order.id,
+      amount: amount.toFixed(2),
+      currency: order.currency,
+      returnUrl: `${this.returnUrl}?orderId=${order.id}`,
+      cancelUrl: `${this.cancelUrl}?orderId=${order.id}`,
+    });
+    const updated = await this.prisma.order.update({ where: { id: order.id }, data: { paypalOrderId } });
+    return { order: updated, approvalUrl };
+  }
+
+  /** Captures the approved checkout (called by the return page) and, once paid, creates the vendor payout. */
+  async capture(id: string, scope: HotelScope) {
+    const order = await this.findById(id, scope);
+    if (!order.paypalOrderId) throw new ConflictException('Order has no PayPal checkout');
+    if (order.status === OrderStatus.PAID && order.payoutId) return order;
+    const cap = await this.paypal.captureCheckoutOrder(order.paypalOrderId);
+    if (cap.status === 'COMPLETED' && cap.captureId) {
+      await this.markPaid(order.id, cap.captureId, cap.amount, cap.currency);
+    } else {
+      this.log.log(`Order ${id}: capture status ${cap.status}, not paid yet`);
+    }
+    return this.findById(id, scope);
+  }
+
+  /** Webhook CHECKOUT.ORDER.APPROVED: capture even if the hotel closed the browser before the return page. */
+  async captureByPaypalOrder(paypalOrderId: string) {
+    const order = await this.prisma.order.findUnique({ where: { paypalOrderId } });
+    if (!order || (order.status === OrderStatus.PAID && order.payoutId)) return;
+    const cap = await this.paypal.captureCheckoutOrder(paypalOrderId);
+    if (cap.status === 'COMPLETED' && cap.captureId) {
+      await this.markPaid(order.id, cap.captureId, cap.amount, cap.currency);
+    }
+  }
+
+  /**
+   * Idempotent. The first call flips the order to PAID (compare-and-set); every call then makes sure the
+   * payout exists, using a stable idempotency key, so a webhook plus the return page can never pay a vendor twice.
+   * A captured amount that differs from the order puts it in REVIEW and creates no payout.
+   */
+  async markPaid(orderId: string, captureId: string, amount?: string, currency?: string): Promise<void> {
+    const order = await this.prisma.order.findUnique({ where: { id: orderId } });
+    if (!order) return;
+    if (order.status === OrderStatus.REFUNDED || order.status === OrderStatus.REVIEW) return;
+    if (amount !== undefined && (!new Prisma.Decimal(amount).eq(order.amount) || (currency && currency !== order.currency))) {
+      await this.prisma.order.update({
+        where: { id: orderId },
+        data: { status: OrderStatus.REVIEW, paypalCaptureId: captureId, note: `Captured ${amount} ${currency ?? ''} does not match order` },
+      });
+      this.log.error(`Order ${orderId}: captured amount ${amount} differs from ${order.amount}`);
+      return;
+    }
+    await this.prisma.order.updateMany({
+      where: { id: orderId, status: OrderStatus.PENDING_PAYMENT },
+      data: { status: OrderStatus.PAID, paypalCaptureId: captureId, paidAt: new Date() },
+    });
+    const fresh = await this.prisma.order.findUnique({ where: { id: orderId } });
+    if (!fresh || fresh.status !== OrderStatus.PAID || fresh.payoutId) return;
+    const payout = await this.payouts.create(
+      fresh.vendorId,
+      fresh.amount.toFixed(2),
+      'PAYPAL',
+      { hotelId: fresh.hotelId },
+      `order:${fresh.id}`,
+    );
+    await this.prisma.order.updateMany({ where: { id: fresh.id, payoutId: null }, data: { payoutId: payout.id } });
+  }
+
+  /** Webhook PAYMENT.CAPTURE.REFUNDED / REVERSED: the hotel got its money back, so a payout not yet sent is cancelled. */
+  async markRefunded(captureId?: string, orderId?: string): Promise<void> {
+    const order = await this.prisma.order.findFirst({
+      where: { OR: [...(captureId ? [{ paypalCaptureId: captureId }] : []), ...(orderId ? [{ id: orderId }] : [])] },
+      include: { payout: true },
+    });
+    if (!order || order.status === OrderStatus.REFUNDED) return;
+    await this.prisma.order.update({ where: { id: order.id }, data: { status: OrderStatus.REFUNDED } });
+    if (order.payout?.status === PayoutStatus.PENDING) {
+      await this.payouts.updateStatus(order.payout.id, 'FAILED', 'provider:paypal', {
+        failureReason: 'Hotel payment was refunded',
+        reason: 'Hotel payment was refunded',
+      });
+    } else if (order.payout) {
+      this.log.error(`Order ${order.id} refunded but payout ${order.payout.id} is ${order.payout.status}: needs manual review`);
+    }
+  }
+
+  findAll(scope: HotelScope) {
+    return this.prisma.order.findMany({ where: { ...scope }, orderBy: { createdAt: 'desc' } });
+  }
+
+  async findById(id: string, scope: HotelScope) {
+    const order = await this.prisma.order.findFirst({ where: { id, ...scope } });
+    if (!order) throw new NotFoundException(`Order ${id} not found`);
+    return order;
+  }
+
+  /** Money in, fees earned, and what vendors are still owed. */
+  async summary(scope: HotelScope) {
+    const orders = await this.prisma.order.findMany({ where: { ...scope }, include: { payout: true } });
+    const z = () => new Prisma.Decimal(0);
+    let collected = z(), fees = z(), owed = z(), paidOut = z();
+    let pending = 0, review = 0, missingPayout = 0;
+    for (const o of orders) {
+      if (o.status === OrderStatus.PENDING_PAYMENT) pending++;
+      if (o.status === OrderStatus.REVIEW) review++;
+      if (o.status !== OrderStatus.PAID) continue;
+      collected = collected.add(o.amount);
+      if (!o.payout) { missingPayout++; continue; }
+      if (o.payout.status === PayoutStatus.FAILED || o.payout.status === PayoutStatus.REVERSED) continue;
+      fees = fees.add(o.payout.feeAmount);
+      if (o.payout.status === PayoutStatus.COMPLETED) paidOut = paidOut.add(netAmount(o.payout));
+      else owed = owed.add(netAmount(o.payout));
+    }
+    return {
+      collected: collected.toFixed(2),
+      feesEarned: fees.toFixed(2),
+      owedToVendors: owed.toFixed(2),
+      paidToVendors: paidOut.toFixed(2),
+      ordersAwaitingPayment: pending,
+      ordersNeedingReview: review,
+      paidOrdersMissingPayout: missingPayout,
+    };
+  }
+}
