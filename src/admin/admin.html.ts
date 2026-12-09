@@ -57,7 +57,15 @@ async function load(keep) {
       const td = document.createElement('td');
       const be = document.createElement('button'); be.textContent = 'Set PayPal email'; be.onclick = () => setField(v, 'paypal-email', 'paypalEmail', 'PayPal email for ' + v.name);
       const bq = document.createElement('button'); bq.textContent = 'Set QuickBooks ID'; bq.onclick = () => setField(v, 'qbo-vendor-id', 'qboVendorId', 'QuickBooks vendor ID for ' + v.name);
-      td.append(be, ' ', bq); tr.appendChild(td); vb.appendChild(tr);
+      td.append(be, ' ', bq);
+      const nx = NEXT_STATUS[v.status];
+      if (nx) {
+        const bs = document.createElement('button'); bs.textContent = nx.label;
+        bs.title = v.status + ' -> ' + nx.to + '. Vendors move one step at a time.';
+        bs.onclick = () => setStatus(v, nx.to);
+        td.append(' ', bs);
+      }
+      tr.appendChild(td); vb.appendChild(tr);
       const o = document.createElement('option'); o.value = v.id; o.textContent = v.name; sel.appendChild(o);
     }
     for (const p of payouts) {
@@ -85,6 +93,21 @@ async function load(keep) {
     }
     if (!keep) say(pb.children.length + ' pending, ' + payouts.length + ' total.', 'ok');
   } catch (e) { say(e.message, 'warn'); }
+}
+const NEXT_STATUS = {
+  PENDING: { to: 'SETUP_REQUIRED', label: 'Move to SETUP_REQUIRED' },
+  SETUP_REQUIRED: { to: 'BANK_CONNECTED', label: 'Move to BANK_CONNECTED' },
+  BANK_CONNECTED: { to: 'VERIFICATION_PENDING', label: 'Move to VERIFICATION_PENDING' },
+  VERIFICATION_PENDING: { to: 'ACTIVE', label: 'Activate' },
+  ACTIVE: { to: 'SUSPENDED', label: 'Suspend' },
+  SUSPENDED: { to: 'ACTIVE', label: 'Reactivate' },
+};
+async function setStatus(v, to) {
+  if (!confirm('Change ' + v.name + ' from ' + v.status + ' to ' + to + '?')) return;
+  say('Saving...');
+  try { await api('PATCH', '/vendors/' + v.id + '/status', { status: to, reason: 'Changed from the admin page' }); say(v.name + ' is now ' + to + '.', 'ok'); }
+  catch (e) { say(e.message, 'warn'); }
+  load(true);
 }
 async function setField(v, path, field, label) {
   const val = prompt(label);
