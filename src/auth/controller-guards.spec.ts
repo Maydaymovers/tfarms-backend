@@ -26,7 +26,7 @@ describe.each([
   ['PayoutsController', PayoutsController, 14],
   ['LedgerController', LedgerController, 1],
   ['VendorsController', VendorsController, 12],
-  ['OrdersController', OrdersController, 5],
+  ['OrdersController', OrdersController, 6],
 ])('%s', (_name, controller, expected) => {
   it('has the expected number of routes', () => {
     expect(routeMethods(controller)).toHaveLength(expected);

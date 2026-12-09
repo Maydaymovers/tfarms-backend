@@ -222,11 +222,12 @@ model QuickbooksAuth {
 enum OrderStatus {
   PENDING_PAYMENT @map("pending_payment")
   PAID            @map("paid")
+  COMPLETED       @map("completed")
   REVIEW          @map("review")
   REFUNDED        @map("refunded")
 }
 
-// A hotel's PayPal Checkout payment for a vendor. When PayPal confirms the capture, a PENDING payout to the vendor is created.
+// A hotel's PayPal Checkout payment for a vendor. When PayPal confirms the capture the order is PAID (money held). When the order is marked COMPLETED, a PENDING payout to the vendor is created.
 model Order {
   id              String      @id @default(uuid())
   hotelId         String

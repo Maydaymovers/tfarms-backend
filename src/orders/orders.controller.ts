@@ -39,4 +39,11 @@ export class OrdersController {
   capture(@Param('id') id: string, @CurrentHotel() hotel: HotelContext | null) {
     return this.orders.capture(id, scopeOf(hotel));
   }
+
+  /** Releases the vendor payout: the order must be PAID. Creates a PENDING payout; sending it stays a separate step. */
+  @Post(':id/complete')
+  @Roles(HotelRole.OWNER, HotelRole.MANAGER)
+  complete(@Param('id') id: string, @CurrentHotel() hotel: HotelContext | null) {
+    return this.orders.markCompleted(id, scopeOf(hotel));
+  }
 }
