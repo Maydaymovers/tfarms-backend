@@ -3,6 +3,7 @@ import { ApiKeyGuard } from './api-key.guard';
 import { PayoutsController } from '../payouts/payouts.controller';
 import { LedgerController } from '../ledger/ledger.controller';
 import { VendorsController } from '../vendors/vendors.controller';
+import { OrdersController } from '../orders/orders.controller';
 import { getValidApiKeys } from './api-key.strategy';
 
 type Ctor = { prototype: object };
@@ -25,6 +26,7 @@ describe.each([
   ['PayoutsController', PayoutsController, 14],
   ['LedgerController', LedgerController, 1],
   ['VendorsController', VendorsController, 12],
+  ['OrdersController', OrdersController, 5],
 ])('%s', (_name, controller, expected) => {
   it('has the expected number of routes', () => {
     expect(routeMethods(controller)).toHaveLength(expected);

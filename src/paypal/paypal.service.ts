@@ -59,6 +59,88 @@ export class PaypalService {
     return json.access_token;
   }
 
+
+  /**
+   * Creates a PayPal Checkout order (intent CAPTURE). Our order id is the PayPal-Request-Id, so a retry
+   * returns the same PayPal order, and is stamped as custom_id so webhooks can find our order.
+   */
+  async createCheckoutOrder(req: {
+    orderId: string;
+    amount: string;
+    currency: string;
+    returnUrl: string;
+    cancelUrl: string;
+  }): Promise<{ paypalOrderId: string; approvalUrl: string }> {
+    const token = await this.accessToken();
+    const res = await fetch(`${this.baseUrl}/v2/checkout/orders`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        'paypal-request-id': `order-create-${req.orderId}`,
+      },
+      body: JSON.stringify({
+        intent: 'CAPTURE',
+        purchase_units: [
+          { reference_id: req.orderId, custom_id: req.orderId, amount: { currency_code: req.currency, value: req.amount } },
+        ],
+        payment_source: {
+          paypal: { experience_context: { return_url: req.returnUrl, cancel_url: req.cancelUrl, user_action: 'PAY_NOW' } },
+        },
+      }),
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      id?: string;
+      links?: { rel: string; href: string }[];
+      message?: string;
+    };
+    const link = body.links?.find((l) => l.rel === 'payer-action' || l.rel === 'approve');
+    if (!res.ok || !body.id || !link) {
+      throw new ServiceUnavailableException(`PayPal could not create the checkout (${res.status} ${body.message ?? ''})`.trim());
+    }
+    return { paypalOrderId: body.id, approvalUrl: link.href };
+  }
+
+  /** Captures an approved checkout. Idempotent at PayPal: capturing twice returns the first capture. */
+  async captureCheckoutOrder(paypalOrderId: string): Promise<{
+    status: string;
+    captureId?: string;
+    amount?: string;
+    currency?: string;
+    customId?: string;
+  }> {
+    const token = await this.accessToken();
+    const res = await fetch(`${this.baseUrl}/v2/checkout/orders/${encodeURIComponent(paypalOrderId)}/capture`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        'paypal-request-id': `order-capture-${paypalOrderId}`,
+      },
+      body: '{}',
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      status?: string;
+      message?: string;
+      purchase_units?: {
+        custom_id?: string;
+        payments?: { captures?: { id: string; status: string; amount?: { value: string; currency_code: string } }[] };
+      }[];
+    };
+    if (!res.ok) {
+      throw new ServiceUnavailableException(`PayPal capture failed (${res.status} ${body.message ?? ''})`.trim());
+    }
+    const unit = body.purchase_units?.[0];
+    const cap = unit?.payments?.captures?.[0];
+    return {
+      status: cap?.status ?? body.status ?? 'UNKNOWN',
+      captureId: cap?.id,
+      amount: cap?.amount?.value,
+      currency: cap?.amount?.currency_code,
+      customId: unit?.custom_id,
+    };
+  }
+
   /**
    * Sends one payout. sender_batch_id is the payout id, so PayPal rejects a
    * duplicate batch instead of paying twice if we retry. Returns the PayPal

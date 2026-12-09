@@ -48,6 +48,7 @@ model Hotel {
   vendors   Vendor[]
   payouts   Payout[]
   ledger    LedgerEntry[]
+  orders    Order[]
 }
 
 // One Wix member belongs to exactly one hotel (wixMemberId is unique).
@@ -87,6 +88,7 @@ model Vendor {
   onboarding   VendorOnboarding?
   statusEvents VendorStatusEvent[]
   payouts      Payout[]
+  orders       Order[]
   ledgerEntries LedgerEntry[]
 
   @@index([hotelId])
@@ -154,6 +156,7 @@ model Payout {
   updatedAt             DateTime      @updatedAt
   ledgerEntries         LedgerEntry[]
   statusEvents          PayoutStatusEvent[]
+  order                 Order?
 
   @@index([hotelId])
   @@index([vendorId])
@@ -214,4 +217,35 @@ model QuickbooksAuth {
   accessToken  String?
   expiresAt    DateTime?
   updatedAt    DateTime @updatedAt
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT @map("pending_payment")
+  PAID            @map("paid")
+  REVIEW          @map("review")
+  REFUNDED        @map("refunded")
+}
+
+// A hotel's PayPal Checkout payment for a vendor. When PayPal confirms the capture, a PENDING payout to the vendor is created.
+model Order {
+  id              String      @id @default(uuid())
+  hotelId         String
+  hotel           Hotel       @relation(fields: [hotelId], references: [id], onDelete: Restrict)
+  vendorId        String
+  vendor          Vendor      @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  amount          Decimal     @db.Decimal(18, 2)
+  currency        String      @default("USD") @db.Char(3)
+  status          OrderStatus @default(PENDING_PAYMENT)
+  paypalOrderId   String?     @unique
+  paypalCaptureId String?     @unique
+  payoutId        String?     @unique
+  payout          Payout?     @relation(fields: [payoutId], references: [id], onDelete: Restrict)
+  note            String?
+  createdAt       DateTime    @default(now())
+  paidAt          DateTime?
+  updatedAt       DateTime    @updatedAt
+
+  @@index([hotelId])
+  @@index([vendorId])
+  @@index([status])
 }
