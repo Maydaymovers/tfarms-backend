@@ -140,6 +140,8 @@ model Payout {
   vendorId              String
   vendor                Vendor        @relation(fields: [vendorId], references: [id], onDelete: Restrict)
   amount                Decimal       @db.Decimal(18, 2)
+  // Platform fee kept from `amount`. The vendor is sent amount - feeAmount. 0 for payouts made before fees existed.
+  feeAmount             Decimal       @default(0) @db.Decimal(18, 2)
   currency              String        @default("USD") @db.Char(3)
   rail                  Rail
   status                PayoutStatus  @default(PENDING)
@@ -157,6 +159,17 @@ model Payout {
   @@index([vendorId])
   @@index([status])
   @@index([rail])
+}
+
+// One row per payout rail. fee = max(amount * percentBps / 10000 + flatFee, minFee), rounded to cents.
+// A rail with no active row is charged no fee.
+model FeeSchedule {
+  rail       Rail     @id
+  percentBps Int      @default(200)
+  flatFee    Decimal  @default(0) @db.Decimal(18, 2)
+  minFee     Decimal  @default(0) @db.Decimal(18, 2)
+  active     Boolean  @default(true)
+  updatedAt  DateTime @updatedAt
 }
 
 model PayoutStatusEvent {
