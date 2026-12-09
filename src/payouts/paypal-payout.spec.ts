@@ -1,4 +1,4 @@
-import { PayoutStatus, Rail, VendorStatus } from '@prisma/client';
+import { PayoutStatus, Prisma, Rail, VendorStatus } from '@prisma/client';
 import { PayoutsService } from './payouts.service';
 import { PaypalRejectedError } from '../paypal/paypal.service';
 
@@ -24,6 +24,7 @@ function setup(payoutOver: Record<string, unknown> = {}, vendorOver: Record<stri
       create: jest.fn(async ({ data }: any) => { ledger.push(data); }),
     },
   };
+  prisma.$queryRaw = jest.fn(async () => []);
   prisma.$transaction = async (fn: any) => fn(prisma);
   const paypal: any = { isConfigured: () => true, sendPayout: jest.fn(async () => 'BATCH1') };
   const quickbooks: any = { recordPayout: jest.fn(async () => null) };
@@ -69,6 +70,29 @@ describe('PayPal payouts', () => {
     expect(ledger).toHaveLength(1);
     expect(ledger[0].type).toBe('PAYOUT_DEBIT');
     expect(quickbooks.recordPayout).toHaveBeenCalledWith('p1');
+  });
+
+  it('completion with a fee posts the debit for the net and the fee entry together', async () => {
+    const D = (v: string) => new Prisma.Decimal(v);
+    const { svc, ledger } = setup({ status: PayoutStatus.PROCESSING, amount: D('100.00'), feeAmount: D('2.00') });
+    await svc.applyProviderOutcome('p1', 'COMPLETED', 'ok');
+    expect(ledger.map((l) => [l.type, l.amount.toFixed(2)])).toEqual([['PAYOUT_DEBIT', '98.00'], ['PAYOUT_FEE', '2.00']]);
+  });
+
+  it('a failed ledger write rolls back the whole posting', async () => {
+    const D = (v: string) => new Prisma.Decimal(v);
+    const { svc, ledger } = setup({ status: PayoutStatus.PROCESSING, amount: D('100.00'), feeAmount: D('2.00') });
+    // emulate a real transaction: discard writes if the callback throws
+    const orig = (svc as any).prisma.$transaction;
+    (svc as any).prisma.$transaction = async (fn: any) => {
+      const before = ledger.length;
+      try { return await orig(fn); } catch (e) { ledger.length = before; throw e; }
+    };
+    let n = 0;
+    const create = (svc as any).prisma.ledgerEntry.create;
+    (svc as any).prisma.ledgerEntry.create = jest.fn(async (a: any) => { if (++n === 2) throw new Error('db'); return create(a); });
+    await expect(svc.applyProviderOutcome('p1', 'COMPLETED', 'ok')).rejects.toThrow('db');
+    expect(ledger).toHaveLength(0);
   });
 
   it('webhook return reverses a completed payout; late failure is ignored', async () => {

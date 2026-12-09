@@ -139,8 +139,11 @@ export class OrdersService {
         failureReason: 'Hotel payment was refunded',
         reason: 'Hotel payment was refunded',
       });
-    } else if (order.payout) {
-      this.log.error(`Order ${order.id} refunded but payout ${order.payout.id} is ${order.payout.status}: needs manual review`);
+    } else if (order.payout && order.payout.status !== PayoutStatus.FAILED && order.payout.status !== PayoutStatus.REVERSED) {
+      // The vendor may already have the money. Flag it so it shows in the summary instead of only in a log line.
+      const note = `Hotel refunded after payout ${order.payout.id} was ${order.payout.status}: recover from the vendor`;
+      await this.prisma.order.update({ where: { id: order.id }, data: { note } });
+      this.log.error(`Order ${order.id}: ${note}`);
     }
   }
 
@@ -159,10 +162,17 @@ export class OrdersService {
     const orders = await this.prisma.order.findMany({ where: { ...scope }, include: { payout: true } });
     const z = () => new Prisma.Decimal(0);
     let collected = z(), fees = z(), owed = z(), paidOut = z();
-    let pending = 0, review = 0, missingPayout = 0;
+    let pending = 0, review = 0, missingPayout = 0, refundsNeedingAction = 0;
     for (const o of orders) {
       if (o.status === OrderStatus.PENDING_PAYMENT) pending++;
       if (o.status === OrderStatus.REVIEW) review++;
+      if (
+        o.status === OrderStatus.REFUNDED &&
+        o.payout &&
+        (o.payout.status === PayoutStatus.PROCESSING || o.payout.status === PayoutStatus.COMPLETED)
+      ) {
+        refundsNeedingAction++;
+      }
       if (o.status !== OrderStatus.PAID) continue;
       collected = collected.add(o.amount);
       if (!o.payout) { missingPayout++; continue; }
@@ -179,6 +189,7 @@ export class OrdersService {
       ordersAwaitingPayment: pending,
       ordersNeedingReview: review,
       paidOrdersMissingPayout: missingPayout,
+      refundsNeedingAction,
     };
   }
 }

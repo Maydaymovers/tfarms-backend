@@ -70,3 +70,13 @@ describe('OrdersService.markRefunded', () => {
     expect(payouts.updateStatus).not.toHaveBeenCalled();
   });
 });
+
+describe('refund after the vendor was paid', () => {
+  it('flags the order and keeps the payout untouched', async () => {
+    const { svc, payouts, state } = setup({ ...base, status: 'PAID', payout: { id: 'po1', status: 'COMPLETED' } });
+    await svc.markRefunded('cap1');
+    expect(state.status).toBe('REFUNDED');
+    expect(state.note).toContain('recover from the vendor');
+    expect(payouts.updateStatus).not.toHaveBeenCalled();
+  });
+});
