@@ -331,8 +331,12 @@ export class PayoutsService {
           ? LedgerEntryType.PAYOUT_REVERSAL
           : null;
     if (type) {
-      const exists = await this.prisma.ledgerEntry.findFirst({ where: { payoutId: id, type } });
-      if (!exists) {
+      // One transaction: the debit and the fee entry post together or not at all. The payout row is locked
+      // first so two concurrent webhooks cannot both pass the "already posted" check.
+      await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "Payout" WHERE "id" = ${id} FOR UPDATE`;
+        const exists = await tx.ledgerEntry.findFirst({ where: { payoutId: id, type } });
+        if (exists) return;
         const entry = (t: LedgerEntryType, amount: Prisma.Decimal) => ({
           hotelId: payout.hotelId,
           type: t,
@@ -341,13 +345,12 @@ export class PayoutsService {
           vendorId: payout.vendorId,
           payoutId: id,
         });
-        const rows = [entry(type, netAmount(payout))];
+        await tx.ledgerEntry.create({ data: entry(type, netAmount(payout)) });
         // Fee income is recorded once, when the payout completes. A later reversal returns the vendor amount only.
         if (type === LedgerEntryType.PAYOUT_DEBIT && payout.feeAmount?.gt(0)) {
-          rows.push(entry(LedgerEntryType.PAYOUT_FEE, payout.feeAmount));
+          await tx.ledgerEntry.create({ data: entry(LedgerEntryType.PAYOUT_FEE, payout.feeAmount) });
         }
-        for (const data of rows) await this.prisma.ledgerEntry.create({ data });
-      }
+      });
     }
     if (outcome === 'COMPLETED') {
       // Best effort and idempotent: a webhook retry tries again if QuickBooks was down.
