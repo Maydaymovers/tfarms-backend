@@ -3,12 +3,13 @@ import { OrdersService } from './orders.service';
 
 const D = (v: string) => new Prisma.Decimal(v);
 
-function setup(order: Record<string, unknown>) {
+function setup(order: Record<string, unknown>, vendorOrders: Record<string, unknown>[] = []) {
   const state = { ...order } as Record<string, any>;
   const prisma = {
     order: {
       findUnique: jest.fn(async () => ({ ...state })),
       findFirst: jest.fn(async () => ({ ...state, payout: state.payout ?? null })),
+      findMany: jest.fn(async () => vendorOrders),
       update: jest.fn(async ({ data }: any) => Object.assign(state, data)),
       updateMany: jest.fn(async ({ where, data }: any) => {
         if (where.status && state.status !== where.status) return { count: 0 };
@@ -29,29 +30,64 @@ function setup(order: Record<string, unknown>) {
 const base = { id: 'o1', hotelId: 'h1', vendorId: 'v1', amount: D('100.00'), currency: 'USD', status: 'PENDING_PAYMENT', payoutId: null };
 
 describe('OrdersService.markPaid', () => {
-  it('flips to PAID and creates exactly one payout with a stable idempotency key', async () => {
+  it('flips to PAID and creates NO payout', async () => {
     const { svc, payouts, state } = setup(base);
     await svc.markPaid('o1', 'cap1', '100.00', 'USD');
     await svc.markPaid('o1', 'cap1', '100.00', 'USD'); // webhook + return page
     expect(state.status).toBe('PAID');
+    expect(state.paypalCaptureId).toBe('cap1');
+    expect(payouts.create).not.toHaveBeenCalled();
+  });
+
+  it('puts a mismatched capture in REVIEW', async () => {
+    const { svc, state } = setup(base);
+    await svc.markPaid('o1', 'cap1', '90.00', 'USD');
+    expect(state.status).toBe('REVIEW');
+  });
+});
+
+describe('OrdersService.markCompleted', () => {
+  const paid = { ...base, status: 'PAID', paypalCaptureId: 'cap1', paidAt: new Date() };
+
+  it('creates one payout with the order-keyed idempotency key, and is safe to repeat', async () => {
+    const { svc, payouts, state } = setup(paid, [paid]);
+    await svc.markCompleted('o1');
+    await svc.markCompleted('o1');
+    expect(state.status).toBe('COMPLETED');
     expect(state.payoutId).toBe('po1');
     expect(payouts.create).toHaveBeenCalledTimes(1);
     expect(payouts.create).toHaveBeenCalledWith('v1', '100.00', 'PAYPAL', { hotelId: 'h1' }, 'order:o1');
   });
 
-  it('puts a mismatched capture in REVIEW and creates no payout', async () => {
-    const { svc, payouts, state } = setup(base);
-    await svc.markPaid('o1', 'cap1', '90.00', 'USD');
-    expect(state.status).toBe('REVIEW');
+  it('refuses an order that is not PAID', async () => {
+    for (const status of ['PENDING_PAYMENT', 'REVIEW', 'REFUNDED']) {
+      const { svc, payouts } = setup({ ...paid, status }, [paid]);
+      await expect(svc.markCompleted('o1')).rejects.toThrow('only a PAID order');
+      expect(payouts.create).not.toHaveBeenCalled();
+    }
+  });
+
+  it('refuses when there is no confirmed capture', async () => {
+    const { svc, payouts } = setup({ ...paid, paypalCaptureId: null }, [paid]);
+    await expect(svc.markCompleted('o1')).rejects.toThrow('no confirmed PayPal capture');
     expect(payouts.create).not.toHaveBeenCalled();
   });
 
-  it('retries a missing payout on a later call', async () => {
-    const { svc, payouts, state } = setup(base);
-    payouts.create.mockRejectedValueOnce(new Error('db down'));
-    await expect(svc.markPaid('o1', 'cap1', '100.00', 'USD')).rejects.toThrow('db down');
+  it('refuses when the vendor balance does not cover the order', async () => {
+    // the vendor's only collected order is already covered by a live payout, so nothing is left
+    const funded = { ...paid, id: 'o0', payout: { status: 'PENDING' } };
+    const { svc, payouts, state } = setup(paid, [funded]);
+    await expect(svc.markCompleted('o1')).rejects.toThrow('does not cover');
+    expect(payouts.create).not.toHaveBeenCalled();
     expect(state.status).toBe('PAID');
-    await svc.markPaid('o1', 'cap1', '100.00', 'USD');
+  });
+
+  it('retries a missing payout after a failed first attempt', async () => {
+    const { svc, payouts, state } = setup(paid, [paid]);
+    payouts.create.mockRejectedValueOnce(new Error('db down'));
+    await expect(svc.markCompleted('o1')).rejects.toThrow('db down');
+    expect(state.status).toBe('COMPLETED');
+    await svc.markCompleted('o1');
     expect(state.payoutId).toBe('po1');
   });
 });

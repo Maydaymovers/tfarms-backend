@@ -73,7 +73,7 @@ export class OrdersService {
   async capture(id: string, scope: HotelScope) {
     const order = await this.findById(id, scope);
     if (!order.paypalOrderId) throw new ConflictException('Order has no PayPal checkout');
-    if (order.status === OrderStatus.PAID && order.payoutId) return order;
+    if (order.status === OrderStatus.PAID || order.status === OrderStatus.COMPLETED) return order;
     const cap = await this.paypal.captureCheckoutOrder(order.paypalOrderId);
     if (cap.status === 'COMPLETED' && cap.captureId) {
       await this.markPaid(order.id, cap.captureId, cap.amount, cap.currency);
@@ -86,7 +86,7 @@ export class OrdersService {
   /** Webhook CHECKOUT.ORDER.APPROVED: capture even if the hotel closed the browser before the return page. */
   async captureByPaypalOrder(paypalOrderId: string) {
     const order = await this.prisma.order.findUnique({ where: { paypalOrderId } });
-    if (!order || (order.status === OrderStatus.PAID && order.payoutId)) return;
+    if (!order || order.status === OrderStatus.PAID || order.status === OrderStatus.COMPLETED) return;
     const cap = await this.paypal.captureCheckoutOrder(paypalOrderId);
     if (cap.status === 'COMPLETED' && cap.captureId) {
       await this.markPaid(order.id, cap.captureId, cap.amount, cap.currency);
@@ -94,9 +94,9 @@ export class OrdersService {
   }
 
   /**
-   * Idempotent. The first call flips the order to PAID (compare-and-set); every call then makes sure the
-   * payout exists, using a stable idempotency key, so a webhook plus the return page can never pay a vendor twice.
-   * A captured amount that differs from the order puts it in REVIEW and creates no payout.
+   * Idempotent. Flips PENDING_PAYMENT to PAID (compare-and-set) and records the capture. No payout is created
+   * here: the money is held until the order is marked COMPLETED. A captured amount that differs from the order
+   * puts it in REVIEW.
    */
   async markPaid(orderId: string, captureId: string, amount?: string, currency?: string): Promise<void> {
     const order = await this.prisma.order.findUnique({ where: { id: orderId } });
@@ -114,16 +114,58 @@ export class OrdersService {
       where: { id: orderId, status: OrderStatus.PENDING_PAYMENT },
       data: { status: OrderStatus.PAID, paypalCaptureId: captureId, paidAt: new Date() },
     });
-    const fresh = await this.prisma.order.findUnique({ where: { id: orderId } });
-    if (!fresh || fresh.status !== OrderStatus.PAID || fresh.payoutId) return;
+  }
+
+  /**
+   * Marks a PAID order COMPLETED and creates the vendor payout. Idempotent: the payout key is order:<id>, and a
+   * repeat call on a COMPLETED order without a payout (a failed first attempt) creates it. Before creating the
+   * payout it checks that this order's money was really collected and that the vendor's order-funded balance
+   * (collected minus payouts already committed) covers it.
+   */
+  async markCompleted(orderId: string, scope: HotelScope = {}) {
+    const order = await this.findById(orderId, scope);
+    if (order.status !== OrderStatus.PAID && order.status !== OrderStatus.COMPLETED) {
+      throw new ConflictException(`Order is ${order.status}; only a PAID order can be completed`);
+    }
+    if (order.payoutId) {
+      if (order.status === OrderStatus.PAID) {
+        await this.prisma.order.updateMany({ where: { id: order.id, status: OrderStatus.PAID }, data: { status: OrderStatus.COMPLETED } });
+      }
+      return this.findById(orderId, scope);
+    }
+    if (!order.paypalCaptureId || !order.paidAt) {
+      throw new UnprocessableEntityException('Order has no confirmed PayPal capture');
+    }
+    const balance = await this.vendorBalance(order.vendorId, order.hotelId);
+    if (balance.lt(order.amount)) {
+      throw new UnprocessableEntityException(
+        `Vendor balance ${balance.toFixed(2)} does not cover this order (${order.amount.toFixed(2)})`,
+      );
+    }
+    await this.prisma.order.updateMany({ where: { id: order.id, status: OrderStatus.PAID }, data: { status: OrderStatus.COMPLETED } });
     const payout = await this.payouts.create(
-      fresh.vendorId,
-      fresh.amount.toFixed(2),
+      order.vendorId,
+      order.amount.toFixed(2),
       'PAYPAL',
-      { hotelId: fresh.hotelId },
-      `order:${fresh.id}`,
+      { hotelId: order.hotelId },
+      `order:${order.id}`,
     );
-    await this.prisma.order.updateMany({ where: { id: fresh.id, payoutId: null }, data: { payoutId: payout.id } });
+    await this.prisma.order.updateMany({ where: { id: order.id, payoutId: null }, data: { payoutId: payout.id } });
+    return this.findById(orderId, scope);
+  }
+
+  /** Money collected for a vendor's PAID/COMPLETED orders, minus payouts already created for those orders. */
+  private async vendorBalance(vendorId: string, hotelId: string): Promise<Prisma.Decimal> {
+    const orders = await this.prisma.order.findMany({
+      where: { vendorId, hotelId, status: { in: [OrderStatus.PAID, OrderStatus.COMPLETED] } },
+      include: { payout: true },
+    });
+    let balance = new Prisma.Decimal(0);
+    for (const o of orders) {
+      const live = o.payout && o.payout.status !== PayoutStatus.FAILED && o.payout.status !== PayoutStatus.REVERSED;
+      if (!live) balance = balance.add(o.amount);
+    }
+    return balance;
   }
 
   /** Webhook PAYMENT.CAPTURE.REFUNDED / REVERSED: the hotel got its money back, so a payout not yet sent is cancelled. */
@@ -162,7 +204,7 @@ export class OrdersService {
     const orders = await this.prisma.order.findMany({ where: { ...scope }, include: { payout: true } });
     const z = () => new Prisma.Decimal(0);
     let collected = z(), fees = z(), owed = z(), paidOut = z();
-    let pending = 0, review = 0, missingPayout = 0, refundsNeedingAction = 0;
+    let pending = 0, review = 0, missingPayout = 0, awaitingCompletion = 0, refundsNeedingAction = 0;
     for (const o of orders) {
       if (o.status === OrderStatus.PENDING_PAYMENT) pending++;
       if (o.status === OrderStatus.REVIEW) review++;
@@ -173,9 +215,13 @@ export class OrdersService {
       ) {
         refundsNeedingAction++;
       }
-      if (o.status !== OrderStatus.PAID) continue;
+      if (o.status !== OrderStatus.PAID && o.status !== OrderStatus.COMPLETED) continue;
       collected = collected.add(o.amount);
-      if (!o.payout) { missingPayout++; continue; }
+      if (!o.payout) {
+        if (o.status === OrderStatus.PAID) awaitingCompletion++;
+        else missingPayout++;
+        continue;
+      }
       if (o.payout.status === PayoutStatus.FAILED || o.payout.status === PayoutStatus.REVERSED) continue;
       fees = fees.add(o.payout.feeAmount);
       if (o.payout.status === PayoutStatus.COMPLETED) paidOut = paidOut.add(netAmount(o.payout));
@@ -188,7 +234,8 @@ export class OrdersService {
       paidToVendors: paidOut.toFixed(2),
       ordersAwaitingPayment: pending,
       ordersNeedingReview: review,
-      paidOrdersMissingPayout: missingPayout,
+      ordersAwaitingCompletion: awaitingCompletion,
+      completedOrdersMissingPayout: missingPayout,
       refundsNeedingAction,
     };
   }
