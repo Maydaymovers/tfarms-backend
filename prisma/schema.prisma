@@ -86,6 +86,8 @@ model Vendor {
   updatedAt    DateTime @updatedAt
   onboarding   VendorOnboarding?
   statusEvents VendorStatusEvent[]
+  payouts      Payout[]
+  ledgerEntries LedgerEntry[]
 
   @@index([hotelId])
   @@index([status])
@@ -136,11 +138,13 @@ model Payout {
   hotelId               String?
   hotel                 Hotel?        @relation(fields: [hotelId], references: [id])
   vendorId              String
+  vendor                Vendor        @relation(fields: [vendorId], references: [id], onDelete: Restrict)
   amount                Decimal       @db.Decimal(18, 2)
   currency              String        @default("USD") @db.Char(3)
   rail                  Rail
   status                PayoutStatus  @default(PENDING)
-  externalTransactionId String?
+  // PayPal payout batch id. Unique so one batch can never be attached to two payouts.
+  externalTransactionId String?       @unique
   // QuickBooks BillPayment Id, set once the payout is recorded in QuickBooks.
   qboBillPaymentId      String?
   failureReason        String?
@@ -178,9 +182,10 @@ model LedgerEntry {
   amount    Decimal         @db.Decimal(18, 2)
   currency  String          @default("USD") @db.Char(3)
   vendorId  String?
+  vendor    Vendor?         @relation(fields: [vendorId], references: [id], onDelete: Restrict)
   payoutId  String?
   createdAt DateTime        @default(now())
-  payout    Payout?         @relation(fields: [payoutId], references: [id], onDelete: SetNull)
+  payout    Payout?         @relation(fields: [payoutId], references: [id], onDelete: Restrict)
 
   @@index([hotelId])
   @@index([vendorId])
