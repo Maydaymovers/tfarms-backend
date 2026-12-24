@@ -15,6 +15,7 @@ export interface VendorSummary {
   /** Booleans only: the address and id themselves are not listed. */
   hasPaypalEmail?: boolean;
   hasQboVendorId?: boolean;
+  hotelId?: string | null;
 }
 
 @Injectable()
@@ -39,6 +40,7 @@ export class VendorsService {
       createdAt: vendor.createdAt,
       hasPaypalEmail: !!vendor.paypalEmail,
       hasQboVendorId: !!vendor.qboVendorId,
+      hotelId: vendor.hotelId,
     }));
     const known = new Set(vendors.map((vendor) => vendor.id));
     for (const { vendorId } of payoutVendors) {

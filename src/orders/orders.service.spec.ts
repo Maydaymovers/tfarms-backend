@@ -116,3 +116,35 @@ describe('refund after the vendor was paid', () => {
     expect(payouts.updateStatus).not.toHaveBeenCalled();
   });
 });
+
+describe('OrdersService.confirmReturn', () => {
+  const svcFor = (order: Record<string, any> | null) => {
+    const prisma = {
+      order: {
+        findFirst: jest.fn(async ({ where }: any) => (order && where.paypalOrderId === order.paypalOrderId ? { ...order } : null)),
+        findUnique: jest.fn(async () => order && { ...order }),
+        updateMany: jest.fn(async ({ data }: any) => Object.assign(order as object, data)),
+      },
+    };
+    const paypal = { captureCheckoutOrder: jest.fn(async () => ({ status: 'COMPLETED', captureId: 'c1', amount: '100.00', currency: 'USD' })) };
+    return { svc: new OrdersService(prisma as any, paypal as any, {} as any), paypal };
+  };
+  const pending = () => ({ ...base, paypalOrderId: 'PP1' });
+
+  it('captures when the PayPal token matches', async () => {
+    const { svc } = svcFor(pending());
+    await expect(svc.confirmReturn('o1', 'PP1')).resolves.toBe('PAID');
+  });
+
+  it('does nothing when the token does not match', async () => {
+    const { svc, paypal } = svcFor(pending());
+    await expect(svc.confirmReturn('o1', 'other')).resolves.toBeNull();
+    expect(paypal.captureCheckoutOrder).not.toHaveBeenCalled();
+  });
+
+  it('reports the stored status when capture fails', async () => {
+    const { svc, paypal } = svcFor(pending());
+    paypal.captureCheckoutOrder.mockRejectedValueOnce(new Error('not approved'));
+    await expect(svc.confirmReturn('o1', 'PP1')).resolves.toBe('PENDING_PAYMENT');
+  });
+});
