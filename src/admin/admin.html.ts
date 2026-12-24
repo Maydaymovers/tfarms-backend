@@ -1,6 +1,6 @@
 export const ADMIN_HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>TFarms payouts</title>
+<title>TFarms admin</title>
 <style>
 body{font:15px system-ui,sans-serif;margin:24px auto;max-width:980px;padding:0 16px;color:#111}
 h1{font-size:20px} h2{font-size:16px;margin-top:28px}
@@ -8,20 +8,28 @@ input,button{font:inherit;padding:6px 10px} button{cursor:pointer}
 table{border-collapse:collapse;width:100%} th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #ddd;font-size:14px}
 .warn{color:#b00020} .ok{color:#0a7a2f} .muted{color:#666}
 </style></head><body>
-<h1>TFarms payouts</h1>
+<h1>TFarms orders and payouts</h1>
 <p>API key: <input id="key" type="password" size="36" autocomplete="off"> <button id="save">Load</button>
 <span class="muted">Kept in this tab only.</span></p>
 <div id="msg" class="muted"></div>
+<p class="muted">1. Create an order. 2. Send the hotel its payment link. 3. When the work is done, press Complete. 4. Press Send under Pending payouts.</p>
+
+<h2>New order</h2>
+<p><select id="ov"></select> <input id="oa" placeholder="Amount in USD" size="14"> <input id="on" placeholder="Note (optional)" size="24"> <button id="order">Create payment link</button></p>
+<p id="linkbox" hidden>Payment link for the hotel: <input id="link" readonly size="60"> <button id="copy">Copy</button></p>
+
+<h2>Orders</h2>
+<table id="orders"><thead><tr><th>Created</th><th>Hotel</th><th>Vendor</th><th>Amount</th><th>Note</th><th>Status</th><th></th></tr></thead><tbody></tbody></table>
 
 <h2>Vendors</h2>
-<table id="vendors"><thead><tr><th>Name</th><th>Status</th><th>PayPal email</th><th>QuickBooks ID</th><th></th></tr></thead><tbody></tbody></table>
+<table id="vendors"><thead><tr><th>Name</th><th>Hotel</th><th>Status</th><th>PayPal email</th><th>QuickBooks ID</th><th></th></tr></thead><tbody></tbody></table>
 
-<h2>New payout</h2>
+<h2>Payout without an order</h2>
 <p><select id="nv"></select> <input id="na" placeholder="Amount, e.g. 1.00" size="14"> <button id="create">Create PayPal payout</button>
-<span class="muted">Creates it as PENDING. Nothing is sent until you press Send below.</span></p>
+<span class="muted">Creates it as PENDING. Do not use this for an order above: that would pay the vendor twice.</span></p>
 
 <h2>Pending payouts</h2>
-<table id="pending"><thead><tr><th>Vendor</th><th>PayPal email</th><th>QuickBooks ID</th><th>Amount</th><th></th></tr></thead><tbody></tbody></table>
+<table id="pending"><thead><tr><th>Vendor</th><th>PayPal email</th><th>QuickBooks ID</th><th>Amount</th><th>Fee</th><th>Vendor receives</th><th></th></tr></thead><tbody></tbody></table>
 
 <h2>All payouts</h2>
 <p><button id="reconcile">Check PayPal status of PROCESSING payouts</button></p>
@@ -46,18 +54,24 @@ async function load(keep) {
   sessionStorage.setItem('k', keyEl.value);
   if (!keep) say('Loading...');
   try {
-    const [payouts, vendors] = await Promise.all([api('GET', '/payouts'), api('GET', '/vendors')]);
+    const [payouts, vendors, orders, hotels] = await Promise.all([api('GET', '/payouts'), api('GET', '/vendors'), api('GET', '/orders'), api('GET', '/hotels')]);
+    const hmap = {}; for (const h of hotels) hmap[h.id] = h.name;
     const vmap = {}; for (const v of vendors) vmap[v.id] = v;
     const pb = clear('pending'), ab = clear('all');
     const vb = clear('vendors'), sel = $('nv'); sel.replaceChildren();
+    const osel = $('ov'), chosen = osel.value; osel.replaceChildren();
     for (const v of vendors) {
       if (!v.name) continue;
       const tr = document.createElement('tr');
-      cell(tr, v.name); cell(tr, v.status); cell(tr, v.hasPaypalEmail ? 'set' : 'MISSING'); cell(tr, v.hasQboVendorId ? 'set' : 'MISSING');
+      cell(tr, v.name); cell(tr, v.hotelId ? hmap[v.hotelId] : 'MISSING'); cell(tr, v.status); cell(tr, v.hasPaypalEmail ? 'set' : 'MISSING'); cell(tr, v.hasQboVendorId ? 'set' : 'MISSING');
       const td = document.createElement('td');
       const be = document.createElement('button'); be.textContent = 'Set PayPal email'; be.onclick = () => setField(v, 'paypal-email', 'paypalEmail', 'PayPal email for ' + v.name);
       const bq = document.createElement('button'); bq.textContent = 'Set QuickBooks ID'; bq.onclick = () => setField(v, 'qbo-vendor-id', 'qboVendorId', 'QuickBooks vendor ID for ' + v.name);
       td.append(be, ' ', bq);
+      if (!v.hotelId) {
+        const bh = document.createElement('button'); bh.textContent = 'Set hotel'; bh.onclick = () => setHotel(v);
+        td.append(' ', bh);
+      }
       const nx = NEXT_STATUS[v.status];
       if (nx) {
         const bs = document.createElement('button'); bs.textContent = nx.label;
@@ -66,7 +80,28 @@ async function load(keep) {
         td.append(' ', bs);
       }
       tr.appendChild(td); vb.appendChild(tr);
+      if (v.status === 'ACTIVE' && v.hasPaypalEmail && v.hotelId) {
+        const oo = document.createElement('option'); oo.value = v.id; oo.textContent = v.name + ' (' + hmap[v.hotelId] + ')'; osel.appendChild(oo);
+      }
       const o = document.createElement('option'); o.value = v.id; o.textContent = v.name; sel.appendChild(o);
+    }
+    if (chosen) osel.value = chosen;
+    if (!osel.options.length) { const oo = document.createElement('option'); oo.value = ''; oo.textContent = 'No vendor is ready: needs hotel, ACTIVE, PayPal email'; osel.appendChild(oo); }
+    const ob = clear('orders');
+    for (const o of orders) {
+      const tr = document.createElement('tr');
+      const name = (vmap[o.vendorId] || {}).name || o.vendorId;
+      cell(tr, new Date(o.createdAt).toLocaleString()); cell(tr, hmap[o.hotelId]); cell(tr, name);
+      cell(tr, o.currency + ' ' + Number(o.amount).toFixed(2)); cell(tr, o.note); cell(tr, o.status);
+      const td = document.createElement('td');
+      const button = (label, fn) => { const b = document.createElement('button'); b.textContent = label; b.onclick = fn; td.append(b, ' '); };
+      if (o.status === 'PENDING_PAYMENT') {
+        const url = sessionStorage.getItem('link:' + o.id);
+        if (url) button('Show link', () => showLink(url));
+        button('Check payment', () => checkPayment(o));
+      }
+      if (o.status === 'PAID' || (o.status === 'COMPLETED' && !o.payoutId)) button('Complete', () => complete(o, name));
+      tr.appendChild(td); ob.appendChild(tr);
     }
     for (const p of payouts) {
       const v = vmap[p.vendorId] || {};
@@ -84,6 +119,7 @@ async function load(keep) {
         const tr = document.createElement('tr');
         cell(tr, name); cell(tr, v.hasPaypalEmail ? 'set' : 'MISSING'); cell(tr, v.hasQboVendorId ? 'set' : 'MISSING');
         cell(tr, p.currency + ' ' + Number(p.amount).toFixed(2));
+        cell(tr, Number(p.feeAmount).toFixed(2)); cell(tr, net(p));
         const td = document.createElement('td'); const b = document.createElement('button'); b.textContent = 'Send';
         const ready = v.status === 'ACTIVE' && v.hasPaypalEmail;
         b.disabled = !ready; if (!ready) b.title = 'Vendor must be ACTIVE with a PayPal email';
@@ -130,10 +166,49 @@ $('create').onclick = async () => {
   load(true);
 };
 async function send(p, v, name) {
-  const amt = p.currency + ' ' + Number(p.amount).toFixed(2);
+  const amt = net(p);
   if (!confirm('Send ' + amt + ' to ' + name + ' through PayPal to the PayPal email saved for this vendor? This moves real money.')) return;
   say('Sending...');
   try { const r = await api('POST', '/payouts/' + p.id + '/send'); say('Sent. Status: ' + r.status, 'ok'); }
+  catch (e) { say(e.message, 'warn'); }
+  load(true);
+}
+function net(p) { return p.currency + ' ' + (Number(p.amount) - Number(p.feeAmount || 0)).toFixed(2); }
+async function setHotel(v) {
+  const name = (prompt('Which hotel pays ' + v.name + '? Type the hotel name.') || '').trim();
+  if (!name) return;
+  try {
+    let hotel = (await api('GET', '/hotels')).find((h) => h.name.toLowerCase() === name.toLowerCase());
+    if (!confirm('Link ' + v.name + ' to ' + (hotel ? hotel.name : 'a NEW hotel named ' + name) + '? This page cannot change it later.')) return;
+    if (!hotel) hotel = await api('POST', '/hotels', { name });
+    await api('PUT', '/vendors/' + v.id + '/hotel', { hotelId: hotel.id }); say('Saved.', 'ok');
+  } catch (e) { say(e.message, 'warn'); }
+  load(true);
+}
+function showLink(url) { $('link').value = url; $('linkbox').hidden = false; $('link').select(); }
+$('copy').onclick = async () => { $('link').select(); try { await navigator.clipboard.writeText($('link').value); say('Link copied.', 'ok'); } catch { say('Copy the selected link.'); } };
+$('order').onclick = async () => {
+  const vendorId = $('ov').value, amount = $('oa').value.trim(), note = $('on').value.trim();
+  if (!vendorId || !amount) return say('Pick a vendor and enter an amount.', 'warn');
+  $('order').disabled = true; $('linkbox').hidden = true; say('Asking PayPal...');
+  try {
+    const r = await api('POST', '/orders', { vendorId, amount, note: note || undefined });
+    sessionStorage.setItem('link:' + r.order.id, r.approvalUrl);
+    $('oa').value = ''; $('on').value = ''; showLink(r.approvalUrl); say('Order created. Send the link below to the hotel.', 'ok');
+  } catch (e) { say(e.message, 'warn'); }
+  $('order').disabled = false;
+  load(true);
+};
+async function checkPayment(o) {
+  say('Asking PayPal...');
+  try { const r = await api('POST', '/orders/' + o.id + '/capture'); say('Order is ' + r.status + '.', 'ok'); }
+  catch (e) { say('Not paid yet, or PayPal could not confirm: ' + e.message, 'warn'); }
+  load(true);
+}
+async function complete(o, name) {
+  if (!confirm('Is the work by ' + name + ' done? This creates a payout for this order. No money moves until you press Send.')) return;
+  say('Saving...');
+  try { await api('POST', '/orders/' + o.id + '/complete'); say('Completed. Press Send under Pending payouts.', 'ok'); }
   catch (e) { say(e.message, 'warn'); }
   load(true);
 }

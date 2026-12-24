@@ -4,10 +4,11 @@ import { PayoutsModule } from '../payouts/payouts.module';
 import { PrismaModule } from '../prisma/prisma.module';
 import { OrdersController } from './orders.controller';
 import { OrdersService } from './orders.service';
+import { PaymentPagesController } from './payment-pages.controller';
 
 @Module({
   imports: [PrismaModule, AuthModule, PayoutsModule],
-  controllers: [OrdersController],
+  controllers: [OrdersController, PaymentPagesController],
   providers: [OrdersService],
   exports: [OrdersService],
 })

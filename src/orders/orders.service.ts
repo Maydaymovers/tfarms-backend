@@ -23,11 +23,16 @@ export class OrdersService {
     private readonly payouts: PayoutsService,
   ) {}
 
+  /** Where PayPal sends the hotel back. Without a configured frontend, this service's own pages. */
+  private get siteUrl() {
+    const own = process.env.RAILWAY_PUBLIC_DOMAIN;
+    return process.env.FRONTEND_ORIGIN || (own ? `https://${own}` : 'http://localhost:3000');
+  }
   private get returnUrl() {
-    return process.env.ORDER_RETURN_URL?.trim() || `${process.env.FRONTEND_ORIGIN || 'http://localhost:3000'}/payment-complete`;
+    return process.env.ORDER_RETURN_URL?.trim() || `${this.siteUrl}/payment-complete`;
   }
   private get cancelUrl() {
-    return process.env.ORDER_CANCEL_URL?.trim() || `${process.env.FRONTEND_ORIGIN || 'http://localhost:3000'}/payment-cancelled`;
+    return process.env.ORDER_CANCEL_URL?.trim() || `${this.siteUrl}/payment-cancelled`;
   }
 
   /** Creates the order and its PayPal checkout. The hotel is sent to approvalUrl to pay. */
@@ -91,6 +96,24 @@ export class OrdersService {
     if (cap.status === 'COMPLETED' && cap.captureId) {
       await this.markPaid(order.id, cap.captureId, cap.amount, cap.currency);
     }
+  }
+
+  /**
+   * The public return page. PayPal appends ?token=<its order id>; it must match this order, so knowing our
+   * order id alone does nothing. Captures if still unpaid. The webhook may capture at the same moment, so a
+   * failed capture is not an error: the stored status decides.
+   */
+  async confirmReturn(orderId: string, paypalOrderId: string): Promise<OrderStatus | null> {
+    const find = () => this.prisma.order.findFirst({ where: { id: orderId, paypalOrderId } });
+    const order = await find();
+    if (!order) return null;
+    if (order.status !== OrderStatus.PENDING_PAYMENT) return order.status;
+    try {
+      await this.captureByPaypalOrder(paypalOrderId);
+    } catch (err) {
+      this.log.warn(`Order ${orderId}: capture on return failed: ${(err as Error).message}`);
+    }
+    return (await find())?.status ?? null;
   }
 
   /**
