@@ -14,6 +14,12 @@ table{border-collapse:collapse;width:100%} th,td{text-align:left;padding:6px 8px
 <div id="msg" class="muted"></div>
 <p class="muted">1. Create an order. 2. Send the hotel its payment link. 3. When the work is done, press Complete. 4. Press Send under Pending payouts.</p>
 
+<h2>QuickBooks</h2>
+<p><button id="qbconnect">Connect QuickBooks</button> <button id="qbtest">Test Connection</button></p>
+<div id="qbstatus" class="muted" role="status">Enter the API key and press Load.</div>
+<div id="qbresult" role="status"></div>
+<div id="qbinfo" class="muted"></div>
+
 <h2>New order</h2>
 <p><select id="ov"></select> <input id="oa" placeholder="Amount in USD" size="14"> <input id="on" placeholder="Note (optional)" size="24"> <button id="order">Create payment link</button></p>
 <p id="linkbox" hidden>Payment link for the hotel: <input id="link" readonly size="60"> <button id="copy">Copy</button></p>
@@ -212,13 +218,49 @@ async function complete(o, name) {
   catch (e) { say(e.message, 'warn'); }
   load(true);
 }
-$('save').onclick = () => load();
+const QB_ERRORS = {
+  denied: 'Authorization was cancelled in QuickBooks.',
+  state: 'The sign-in request expired or did not start in this browser. Press Connect QuickBooks again.',
+  params: 'Intuit returned an incomplete response. Try again.',
+  company: 'That is not the expected QuickBooks company (QBO_REALM_ID).',
+  client: 'Intuit rejected the client ID or secret. Check the production keys on the server.',
+  exchange: 'Intuit rejected the authorization code. Check that the redirect URI matches, then try again.',
+  server: 'The server could not finish the connection. Check the server logs.',
+};
+const qbError = new URLSearchParams(location.search).get('qbo_error');
+if (location.search) history.replaceState(null, '', location.pathname);
+function qbSay(id, t, cls) { const m = $(id); m.textContent = t; m.className = cls || 'muted'; }
+if (qbError) qbSay('qbresult', 'QuickBooks connection failed: ' + (QB_ERRORS[qbError] || QB_ERRORS.server), 'warn');
+async function qbStatus() {
+  try {
+    const s = await api('GET', '/quickbooks/status');
+    if (s.connected) qbSay('qbstatus', 'QuickBooks Connected', 'ok');
+    else if (s.needsReconnect) qbSay('qbstatus', 'QuickBooks needs to be reconnected.', 'warn');
+    else if (s.missing.length) qbSay('qbstatus', 'Not set on the server: ' + s.missing.join(', '), 'warn');
+    else qbSay('qbstatus', 'QuickBooks is not connected.');
+    qbSay('qbinfo', 'Environment: ' + s.environment + (s.realmId ? '. Company ID: ' + s.realmId : '') + '. Redirect URI: ' + (s.redirectUri || 'not set'));
+  } catch (e) { qbSay('qbstatus', 'QuickBooks status unavailable: ' + e.message, 'warn'); qbSay('qbinfo', ''); }
+}
+$('qbconnect').onclick = async () => {
+  if (!confirm('Connect QuickBooks? Once connected, a completed payout is recorded in QuickBooks as a bill payment when the vendor has a QuickBooks ID and a matching open bill.')) return;
+  sessionStorage.setItem('k', keyEl.value);
+  qbSay('qbresult', 'Opening QuickBooks...');
+  try { location.assign((await api('GET', '/quickbooks/connect-url')).url); }
+  catch (e) { qbSay('qbresult', e.message, 'warn'); }
+};
+$('qbtest').onclick = async () => {
+  qbSay('qbresult', 'Testing...');
+  try { const r = await api('POST', '/quickbooks/test'); qbSay('qbresult', 'Test passed: read company "' + r.companyName + '".', 'ok'); }
+  catch (e) { qbSay('qbresult', 'Test failed: ' + e.message, 'warn'); }
+  qbStatus();
+};
+$('save').onclick = () => { load(); qbStatus(); };
 $('reconcile').onclick = async () => {
   say('Asking PayPal...');
   try { const r = await api('POST', '/payouts/reconcile'); say(r.length ? r.map((x) => x.id.slice(0, 8) + ': ' + x.status).join('; ') : 'Nothing to check.', 'ok'); }
   catch (e) { say(e.message, 'warn'); }
   load(true);
 };
-if (keyEl.value) load();
+if (keyEl.value) { load(); qbStatus(); }
 </script></body></html>
 `;
