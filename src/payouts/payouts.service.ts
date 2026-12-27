@@ -35,6 +35,9 @@ function parseEnumValue<T extends string>(
   return result;
 }
 
+/** Rails that are sent, reconciled and settled through the PayPal Payouts API. */
+const PAYPAL_RAILS: Rail[] = [Rail.PAYPAL, Rail.VENMO];
+
 @Injectable()
 export class PayoutsService {
   private readonly log = new Logger(PayoutsService.name);
@@ -198,7 +201,8 @@ export class PayoutsService {
   }
 
   /**
-   * Sends a PENDING PayPal-rail payout to the vendor's paypalEmail. The payout is
+   * Sends a PENDING payout through PayPal: PAYPAL rail to the vendor's paypalEmail,
+   * VENMO rail to the vendor's venmoHandle. The payout is
    * moved to PROCESSING first (compare-and-set), so a double click cannot send
    * twice. If PayPal rejects the request nothing was sent and the payout becomes
    * FAILED. If the outcome is unknown (timeout, 5xx) it stays PROCESSING for
@@ -207,8 +211,8 @@ export class PayoutsService {
    */
   async sendViaPaypal(id: string, changedBy: string, scope: HotelScope = {}): Promise<Payout> {
     const payout = await this.findById(id, scope);
-    if (payout.rail !== Rail.PAYPAL) {
-      throw new BadRequestException('Only payouts on the PAYPAL rail can be sent through PayPal');
+    if (!PAYPAL_RAILS.includes(payout.rail)) {
+      throw new BadRequestException('Only payouts on the PAYPAL or VENMO rail can be sent through PayPal');
     }
     if (payout.currency !== 'USD') {
       throw new BadRequestException('Only USD payouts are supported');
@@ -217,8 +221,10 @@ export class PayoutsService {
     if (!vendor || vendor.status !== VendorStatus.ACTIVE) {
       throw new UnprocessableEntityException('Vendor must be ACTIVE to receive a payout');
     }
-    if (!vendor.paypalEmail) {
-      throw new UnprocessableEntityException('Vendor has no PayPal email on file');
+    const venmo = payout.rail === Rail.VENMO;
+    const receiver = venmo ? vendor.venmoHandle : vendor.paypalEmail;
+    if (!receiver) {
+      throw new UnprocessableEntityException(`Vendor has no ${venmo ? 'Venmo handle' : 'PayPal email'} on file`);
     }
     if (!this.paypal.isConfigured()) {
       throw new ServiceUnavailableException('PayPal is not configured');
@@ -233,7 +239,7 @@ export class PayoutsService {
         payoutId: id,
         amount: netAmount(payout).toFixed(2),
         currency: payout.currency,
-        receiverEmail: vendor.paypalEmail,
+        ...(venmo ? { venmoHandle: receiver } : { receiverEmail: receiver }),
       });
       await this.prisma.payout.update({ where: { id }, data: { externalTransactionId: batchId } });
     } catch (err) {
@@ -263,7 +269,7 @@ export class PayoutsService {
     scope: HotelScope = {},
   ): Promise<{ id: string; ok: boolean; error?: string }[]> {
     const pending = await this.prisma.payout.findMany({
-      where: { status: PayoutStatus.PENDING, rail: Rail.PAYPAL, ...scope },
+      where: { status: PayoutStatus.PENDING, rail: { in: PAYPAL_RAILS }, ...scope },
       orderBy: { createdAt: 'asc' },
     });
     const results: { id: string; ok: boolean; error?: string }[] = [];
@@ -285,7 +291,7 @@ export class PayoutsService {
    */
   async reconcilePaypal(scope: HotelScope = {}): Promise<{ id: string; status: string; applied: boolean }[]> {
     const processing = await this.prisma.payout.findMany({
-      where: { status: PayoutStatus.PROCESSING, rail: Rail.PAYPAL, externalTransactionId: { not: null }, ...scope },
+      where: { status: PayoutStatus.PROCESSING, rail: { in: PAYPAL_RAILS }, externalTransactionId: { not: null }, ...scope },
       orderBy: { createdAt: 'asc' },
     });
     const results: { id: string; status: string; applied: boolean }[] = [];
@@ -315,7 +321,7 @@ export class PayoutsService {
     reason: string,
   ): Promise<void> {
     const payout = await this.prisma.payout.findUnique({ where: { id } });
-    if (!payout || payout.rail !== Rail.PAYPAL) return;
+    if (!payout || !PAYPAL_RAILS.includes(payout.rail)) return;
     const target = PayoutStatus[outcome];
     if (payout.status !== target) {
       if (!canTransition(payout.status, target)) return;

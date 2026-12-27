@@ -4,7 +4,9 @@ export interface PaypalPayoutRequest {
   payoutId: string;
   amount: string;
   currency: string;
-  receiverEmail: string;
+  /** Exactly one of receiverEmail (PayPal) or venmoHandle (Venmo). */
+  receiverEmail?: string;
+  venmoHandle?: string;
 }
 
 export class PaypalRejectedError extends Error {}
@@ -159,8 +161,9 @@ export class PaypalService {
         },
         items: [
           {
-            recipient_type: 'EMAIL',
-            receiver: req.receiverEmail,
+            ...(req.venmoHandle
+              ? { recipient_type: 'USER_HANDLE', receiver: req.venmoHandle, recipient_wallet: 'VENMO', note: 'TFarms payout' }
+              : { recipient_type: 'EMAIL', receiver: req.receiverEmail }),
             amount: { value: req.amount, currency: req.currency },
             sender_item_id: req.payoutId,
           },

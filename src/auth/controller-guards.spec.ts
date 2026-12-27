@@ -25,7 +25,7 @@ function routeMethods(controller: Ctor): string[] {
 describe.each([
   ['PayoutsController', PayoutsController, 14],
   ['LedgerController', LedgerController, 1],
-  ['VendorsController', VendorsController, 12],
+  ['VendorsController', VendorsController, 13],
   ['OrdersController', OrdersController, 6],
 ])('%s', (_name, controller, expected) => {
   it('has the expected number of routes', () => {

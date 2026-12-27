@@ -28,14 +28,14 @@ table{border-collapse:collapse;width:100%} th,td{text-align:left;padding:6px 8px
 <table id="orders"><thead><tr><th>Created</th><th>Hotel</th><th>Vendor</th><th>Amount</th><th>Note</th><th>Status</th><th></th></tr></thead><tbody></tbody></table>
 
 <h2>Vendors</h2>
-<table id="vendors"><thead><tr><th>Name</th><th>Hotel</th><th>Status</th><th>PayPal email</th><th>QuickBooks ID</th><th></th></tr></thead><tbody></tbody></table>
+<table id="vendors"><thead><tr><th>Name</th><th>Hotel</th><th>Status</th><th>PayPal email</th><th>Venmo</th><th>QuickBooks ID</th><th></th></tr></thead><tbody></tbody></table>
 
 <h2>Payout without an order</h2>
-<p><select id="nv"></select> <input id="na" placeholder="Amount, e.g. 1.00" size="14"> <button id="create">Create PayPal payout</button>
+<p><select id="nv"></select> <input id="na" placeholder="Amount, e.g. 1.00" size="14"> <select id="nr"><option value="PAYPAL">PayPal</option><option value="VENMO">Venmo</option></select> <button id="create">Create payout</button>
 <span class="muted">Creates it as PENDING. Do not use this for an order above: that would pay the vendor twice.</span></p>
 
 <h2>Pending payouts</h2>
-<table id="pending"><thead><tr><th>Vendor</th><th>PayPal email</th><th>QuickBooks ID</th><th>Amount</th><th>Fee</th><th>Vendor receives</th><th></th></tr></thead><tbody></tbody></table>
+<table id="pending"><thead><tr><th>Vendor</th><th>Send to</th><th>QuickBooks ID</th><th>Amount</th><th>Fee</th><th>Vendor receives</th><th></th></tr></thead><tbody></tbody></table>
 
 <h2>All payouts</h2>
 <p><button id="reconcile">Check PayPal status of PROCESSING payouts</button></p>
@@ -69,11 +69,12 @@ async function load(keep) {
     for (const v of vendors) {
       if (!v.name) continue;
       const tr = document.createElement('tr');
-      cell(tr, v.name); cell(tr, v.hotelId ? hmap[v.hotelId] : 'MISSING'); cell(tr, v.status); cell(tr, v.hasPaypalEmail ? 'set' : 'MISSING'); cell(tr, v.hasQboVendorId ? 'set' : 'MISSING');
+      cell(tr, v.name); cell(tr, v.hotelId ? hmap[v.hotelId] : 'MISSING'); cell(tr, v.status); cell(tr, v.hasPaypalEmail ? 'set' : 'MISSING'); cell(tr, v.hasVenmoHandle ? 'set' : 'MISSING'); cell(tr, v.hasQboVendorId ? 'set' : 'MISSING');
       const td = document.createElement('td');
       const be = document.createElement('button'); be.textContent = 'Set PayPal email'; be.onclick = () => setField(v, 'paypal-email', 'paypalEmail', 'PayPal email for ' + v.name);
+      const bv = document.createElement('button'); bv.textContent = 'Set Venmo handle'; bv.onclick = () => setField(v, 'venmo-handle', 'venmoHandle', 'Venmo handle for ' + v.name);
       const bq = document.createElement('button'); bq.textContent = 'Set QuickBooks ID'; bq.onclick = () => setField(v, 'qbo-vendor-id', 'qboVendorId', 'QuickBooks vendor ID for ' + v.name);
-      td.append(be, ' ', bq);
+      td.append(be, ' ', bv, ' ', bq);
       if (!v.hotelId) {
         const bh = document.createElement('button'); bh.textContent = 'Set hotel'; bh.onclick = () => setHotel(v);
         td.append(' ', bh);
@@ -115,20 +116,21 @@ async function load(keep) {
       const ar = document.createElement('tr');
       cell(ar, new Date(p.createdAt).toLocaleString()); cell(ar, name); cell(ar, p.currency + ' ' + Number(p.amount).toFixed(2));
       cell(ar, p.rail); cell(ar, p.status); cell(ar, p.externalTransactionId || ''); cell(ar, p.failureReason || '');
-      if (p.status === 'PROCESSING' && p.rail === 'PAYPAL' && !p.externalTransactionId) {
+      if (p.status === 'PROCESSING' && viaPaypal(p) && !p.externalTransactionId) {
         const td = document.createElement('td'); const rb = document.createElement('button'); rb.textContent = 'Retry send';
         rb.title = 'PayPal gave no answer last time. Safe to retry: PayPal ignores a duplicate.';
         rb.onclick = () => send(p, v, name); td.appendChild(rb); ar.appendChild(td);
       }
       ab.appendChild(ar);
-      if (p.status === 'PENDING' && p.rail === 'PAYPAL') {
+      if (p.status === 'PENDING' && viaPaypal(p)) {
         const tr = document.createElement('tr');
-        cell(tr, name); cell(tr, v.hasPaypalEmail ? 'set' : 'MISSING'); cell(tr, v.hasQboVendorId ? 'set' : 'MISSING');
+        const has = p.rail === 'VENMO' ? v.hasVenmoHandle : v.hasPaypalEmail;
+        cell(tr, name); cell(tr, (p.rail === 'VENMO' ? 'Venmo ' : 'PayPal ') + (has ? 'set' : 'MISSING')); cell(tr, v.hasQboVendorId ? 'set' : 'MISSING');
         cell(tr, p.currency + ' ' + Number(p.amount).toFixed(2));
         cell(tr, Number(p.feeAmount).toFixed(2)); cell(tr, net(p));
         const td = document.createElement('td'); const b = document.createElement('button'); b.textContent = 'Send';
-        const ready = v.status === 'ACTIVE' && v.hasPaypalEmail;
-        b.disabled = !ready; if (!ready) b.title = 'Vendor must be ACTIVE with a PayPal email';
+        const ready = v.status === 'ACTIVE' && has;
+        b.disabled = !ready; if (!ready) b.title = 'Vendor must be ACTIVE with a ' + (p.rail === 'VENMO' ? 'Venmo handle' : 'PayPal email');
         b.onclick = () => send(p, v, name);
         td.appendChild(b); tr.appendChild(td); pb.appendChild(tr);
       }
@@ -162,9 +164,10 @@ async function setField(v, path, field, label) {
 $('create').onclick = async () => {
   const id = $('nv').value, amount = $('na').value.trim();
   if (!id || !amount) return say('Pick a vendor and enter an amount.', 'warn');
-  if (!confirm('Create a PENDING PayPal payout of USD ' + amount + '?')) return;
+  const rail = $('nr').value;
+  if (!confirm('Create a PENDING ' + (rail === 'VENMO' ? 'Venmo' : 'PayPal') + ' payout of USD ' + amount + '?')) return;
   try {
-    const res = await fetch('/payouts', { method: 'POST', headers: { 'x-api-key': keyEl.value, 'content-type': 'application/json', 'idempotency-key': crypto.randomUUID() }, body: JSON.stringify({ vendorId: id, amount, rail: 'PAYPAL' }) });
+    const res = await fetch('/payouts', { method: 'POST', headers: { 'x-api-key': keyEl.value, 'content-type': 'application/json', 'idempotency-key': crypto.randomUUID() }, body: JSON.stringify({ vendorId: id, amount, rail }) });
     const d = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error([].concat(d.message || 'HTTP ' + res.status).join(', '));
     $('na').value = ''; say('Created. Find it under Pending payouts and press Send.', 'ok');
@@ -173,12 +176,13 @@ $('create').onclick = async () => {
 };
 async function send(p, v, name) {
   const amt = net(p);
-  if (!confirm('Send ' + amt + ' to ' + name + ' through PayPal to the PayPal email saved for this vendor? This moves real money.')) return;
+  if (!confirm('Send ' + amt + ' to ' + name + ' through PayPal to the ' + (p.rail === 'VENMO' ? 'Venmo handle' : 'PayPal email') + ' saved for this vendor? This moves real money.')) return;
   say('Sending...');
   try { const r = await api('POST', '/payouts/' + p.id + '/send'); say('Sent. Status: ' + r.status, 'ok'); }
   catch (e) { say(e.message, 'warn'); }
   load(true);
 }
+function viaPaypal(p) { return p.rail === 'PAYPAL' || p.rail === 'VENMO'; }
 function net(p) { return p.currency + ' ' + (Number(p.amount) - Number(p.feeAmount || 0)).toFixed(2); }
 async function setHotel(v) {
   const name = (prompt('Which hotel pays ' + v.name + '? Type the hotel name.') || '').trim();
