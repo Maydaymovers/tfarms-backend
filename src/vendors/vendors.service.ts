@@ -14,6 +14,7 @@ export interface VendorSummary {
   createdAt: Date | null;
   /** Booleans only: the address and id themselves are not listed. */
   hasPaypalEmail?: boolean;
+  hasVenmoHandle?: boolean;
   hasQboVendorId?: boolean;
   hotelId?: string | null;
 }
@@ -39,6 +40,7 @@ export class VendorsService {
       status: vendor.status,
       createdAt: vendor.createdAt,
       hasPaypalEmail: !!vendor.paypalEmail,
+      hasVenmoHandle: !!vendor.venmoHandle,
       hasQboVendorId: !!vendor.qboVendorId,
       hotelId: vendor.hotelId,
     }));
@@ -77,6 +79,13 @@ export class VendorsService {
     if (!vendor) throw new NotFoundException(`Vendor ${vendorId} not found`);
     await this.prisma.vendor.update({ where: { id: vendorId }, data: { qboVendorId } });
     return { vendorId, qboVendorId };
+  }
+
+  async setVenmoHandle(vendorId: string, venmoHandle: string) {
+    const vendor = await this.prisma.vendor.findUnique({ where: { id: vendorId } });
+    if (!vendor) throw new NotFoundException(`Vendor ${vendorId} not found`);
+    await this.prisma.vendor.update({ where: { id: vendorId }, data: { venmoHandle } });
+    return { vendorId, venmoHandle };
   }
 
   async setPaypalEmail(vendorId: string, paypalEmail: string) {

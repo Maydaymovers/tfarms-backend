@@ -48,6 +48,18 @@ describe('PayPal payouts', () => {
     expect(noEmail.paypal.sendPayout).not.toHaveBeenCalled();
   });
 
+  it('sends a VENMO payout to the Venmo handle, not the PayPal email', async () => {
+    const { svc, paypal } = setup({ rail: Rail.VENMO }, { venmoHandle: '@test-vendor' });
+    await svc.sendViaPaypal('p1', 'x');
+    expect(paypal.sendPayout).toHaveBeenCalledWith({ payoutId: 'p1', amount: '12.50', currency: 'USD', venmoHandle: '@test-vendor' });
+  });
+
+  it('refuses a VENMO payout when the vendor has no handle', async () => {
+    const { svc, paypal } = setup({ rail: Rail.VENMO });
+    await expect(svc.sendViaPaypal('p1', 'x')).rejects.toThrow('Venmo handle');
+    expect(paypal.sendPayout).not.toHaveBeenCalled();
+  });
+
   it('marks the payout FAILED when PayPal rejects it', async () => {
     const { svc, payout, paypal } = setup();
     paypal.sendPayout.mockRejectedValue(new PaypalRejectedError('INSUFFICIENT_FUNDS'));

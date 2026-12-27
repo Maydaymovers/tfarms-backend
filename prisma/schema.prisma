@@ -10,6 +10,7 @@ datasource db {
 enum Rail {
   ACH    @map("ach")
   PAYPAL @map("paypal")
+  VENMO  @map("venmo")
   RTP    @map("rtp")
   WALLET @map("wallet")
   MANUAL @map("manual")
@@ -80,6 +81,8 @@ model Vendor {
   contactEmail String?
   // Where PayPal payouts are sent. Set by platform admin only.
   paypalEmail  String?
+  // Venmo username (with @) for VENMO-rail payouts. Set by platform admin only.
+  venmoHandle  String?
   // QuickBooks vendor Id. Set by platform admin only.
   qboVendorId  String?
   status       VendorStatus @default(PENDING)
