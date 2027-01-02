@@ -1,11 +1,12 @@
-import { Body, Controller, Get, Headers, HttpCode, Param, ParseUUIDPipe, Post, RawBodyRequest, Req } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Param, ParseUUIDPipe, Post, RawBodyRequest, Req, UseGuards } from '@nestjs/common';
 import type { Request } from 'express';
 import { clientIp } from '../signup/signup.controller';
 import { AgriStripeService } from './agri-stripe.service';
 import { AgriService } from './agri.service';
+import { IntakeKeyGuard } from './intake-key.guard';
 import { RentalRequestDto, SupplierApplyDto } from './dto/agri.dto';
 
-/** Public routes: no API key. Validated, rate limited, and they return no personal data. */
+/** Public routes: no API key (rental requests can require a shared secret). Validated, rate limited, and they return no personal data. */
 @Controller('api/agri')
 export class AgriController {
   constructor(
@@ -41,6 +42,7 @@ export class AgriController {
   }
 
   @Post('rental-requests')
+  @UseGuards(IntakeKeyGuard)
   rentalRequest(@Body() body: RentalRequestDto, @Req() req: Request) {
     return this.agri.submitRequest(body, clientIp(req));
   }

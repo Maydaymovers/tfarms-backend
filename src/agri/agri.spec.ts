@@ -1,5 +1,7 @@
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
+import { ExecutionContext } from '@nestjs/common';
+import { IntakeKeyGuard } from './intake-key.guard';
 import { ApiKeyGuard } from '../auth/api-key.guard';
 import { AgriAdminController } from './agri-admin.controller';
 import { Prisma } from '@prisma/client';
@@ -42,6 +44,19 @@ describe('AgriInfrastructure', () => {
     expect(validSignature(raw, `t=${t},v1=${sig}`, 'whsec', now)).toBe(true);
     expect(validSignature(raw, `t=${t},v1=${sig}`, 'other', now)).toBe(false);
     expect(validSignature(raw, `t=${t},v1=${sig}`, 'whsec', now + 600_000)).toBe(false);
+  });
+
+  it('requires the intake key once it is configured', () => {
+    const ctx = (headers: object) =>
+      ({ switchToHttp: () => ({ getRequest: () => ({ headers }) }) }) as unknown as ExecutionContext;
+    const guard = new IntakeKeyGuard();
+    delete process.env.AGRI_INTAKE_KEY;
+    expect(guard.canActivate(ctx({}))).toBe(true);
+    process.env.AGRI_INTAKE_KEY = 'secret';
+    expect(() => guard.canActivate(ctx({}))).toThrow('Invalid intake key');
+    expect(() => guard.canActivate(ctx({ 'x-agri-intake-key': 'no' }))).toThrow('Invalid intake key');
+    expect(guard.canActivate(ctx({ 'x-agri-intake-key': 'secret' }))).toBe(true);
+    delete process.env.AGRI_INTAKE_KEY;
   });
 
   it('stores nothing when the honeypot is filled', async () => {
