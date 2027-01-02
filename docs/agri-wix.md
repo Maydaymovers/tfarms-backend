@@ -2,18 +2,23 @@
 
 Call TFarms from Wix **backend** code (Velo), not from the page: browser calls from
 the Wix site are blocked by CORS, which this change leaves as it was. No API key
-is needed for a rental request.
+is needed for a rental request, only the intake secret: the value of
+`AGRI_INTAKE_KEY` on tfarms-backend, stored in Wix Secrets Manager under the same name.
 
 `backend/agri.web.js`
 
 ```js
 import { Permissions, webMethod } from 'wix-web-module';
 import { fetch } from 'wix-fetch';
+import { getSecret } from 'wix-secrets-backend';
 
 export const sendRentalRequest = webMethod(Permissions.Anyone, async (form) => {
   const res = await fetch('https://api.tfarmsdigitalbank.com/api/agri/rental-requests', {
     method: 'post',
-    headers: { 'content-type': 'application/json' },
+    headers: {
+      'content-type': 'application/json',
+      'x-agri-intake-key': await getSecret('AGRI_INTAKE_KEY'),
+    },
     body: JSON.stringify(form),
   });
   return res.ok;
