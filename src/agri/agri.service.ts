@@ -121,7 +121,7 @@ export class AgriService {
       include: {
         listing: { select: { name: true } },
         supplier: { select: { businessName: true } },
-        quotes: { orderBy: { createdAt: 'asc' } },
+        quotes: { orderBy: { createdAt: 'asc' }, include: { rental: { select: { status: true } } } },
       },
     });
     return rows.map((r) => ({ ...r, quotes: r.quotes.map((q) => ({ ...q, ...quoteSplit(q) })) }));
@@ -165,7 +165,10 @@ export class AgriService {
 
   /** Records the customer's answer. No charge and no rental is created here. */
   async updateQuote(id: string, dto: UpdateQuoteDto) {
-    const quote = await this.found(this.prisma.containerQuote.findUnique({ where: { id } }), 'Quote');
+    const quote = await this.found(
+      this.prisma.containerQuote.findUnique({ where: { id }, include: { rental: true } }), 'Quote',
+    );
+    if (quote.rental) throw new ConflictException('A payment was started for this quote; it can no longer change');
     return this.prisma.$transaction(async (tx) => {
       const updated = await tx.containerQuote.update({ where: { id }, data: { status: dto.status } });
       if (dto.status === 'APPROVED') {

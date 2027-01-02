@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
 import { ApiKeyGuard } from '../auth/api-key.guard';
 import { HotelAccessGuard, ServiceOnly } from '../auth/hotel-access.guard';
+import { AgriStripeService } from './agri-stripe.service';
 import { AgriService } from './agri.service';
 import {
   CreateListingDto, CreateQuoteDto, UpdateListingDto, UpdateQuoteDto, UpdateRequestDto, UpdateSupplierDto,
@@ -11,7 +12,16 @@ import {
 @UseGuards(ApiKeyGuard, HotelAccessGuard)
 @ServiceOnly()
 export class AgriAdminController {
-  constructor(private readonly agri: AgriService) {}
+  constructor(
+    private readonly agri: AgriService,
+    private readonly stripe: AgriStripeService,
+  ) {}
+
+  /** Returns a Stripe checkout page to send to the customer. Test mode only. */
+  @Post('quotes/:id/payment-link')
+  paymentLink(@Param('id', ParseUUIDPipe) id: string) {
+    return this.stripe.paymentLink(id);
+  }
 
   @Get('containers')
   containers() {

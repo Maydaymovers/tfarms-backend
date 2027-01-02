@@ -4,7 +4,7 @@ import { ValidationPipe } from '@nestjs/common';
 import { AppModule, getCorsOptions } from './app.module';
 
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { rawBody: true }); // Stripe signs the raw bytes
   app.enableCors(getCorsOptions());
   app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
   const port = Number(process.env.PORT) || 3000;

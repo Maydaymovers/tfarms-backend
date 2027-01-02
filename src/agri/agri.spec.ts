@@ -3,6 +3,8 @@ import { validate } from 'class-validator';
 import { ApiKeyGuard } from '../auth/api-key.guard';
 import { AgriAdminController } from './agri-admin.controller';
 import { Prisma } from '@prisma/client';
+import { createHmac } from 'crypto';
+import { testKey, validSignature } from './agri-stripe.service';
 import { AgriService, quoteSplit } from './agri.service';
 import { RentalRequestDto } from './dto/agri.dto';
 
@@ -23,6 +25,23 @@ describe('AgriInfrastructure', () => {
   it('takes 10% of the monthly rate out of the supplier share', () => {
     const split = quoteSplit({ monthlyRate: new Prisma.Decimal('450'), takeRatePct: new Prisma.Decimal(10) });
     expect(split).toEqual({ tfarmsMonthly: '45.00', supplierMonthly: '405.00' });
+  });
+
+  it('refuses a live Stripe key', () => {
+    process.env.STRIPE_SECRET_KEY = 'sk_live_x';
+    expect(() => testKey()).toThrow('test key');
+    delete process.env.STRIPE_SECRET_KEY;
+    expect(() => testKey()).toThrow('missing');
+  });
+
+  it('accepts only a fresh, correctly signed Stripe webhook', () => {
+    const raw = Buffer.from('{"a":1}');
+    const now = 1_800_000_000_000;
+    const t = now / 1000;
+    const sig = createHmac('sha256', 'whsec').update(`${t}.{"a":1}`).digest('hex');
+    expect(validSignature(raw, `t=${t},v1=${sig}`, 'whsec', now)).toBe(true);
+    expect(validSignature(raw, `t=${t},v1=${sig}`, 'other', now)).toBe(false);
+    expect(validSignature(raw, `t=${t},v1=${sig}`, 'whsec', now + 600_000)).toBe(false);
   });
 
   it('stores nothing when the honeypot is filled', async () => {
