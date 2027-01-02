@@ -17,7 +17,7 @@ input,select,button{font:inherit;padding:6px 10px} button{cursor:pointer}
 <div class="scroll"><table id="requests"><thead><tr><th>Received</th><th>Customer</th><th>Container</th><th>Needs</th><th>Supplier</th><th>Status</th></tr></thead><tbody></tbody></table></div>
 
 <h2>Suppliers</h2>
-<div class="scroll"><table id="suppliers"><thead><tr><th>Business</th><th>Contact</th><th>Location</th><th>Status</th></tr></thead><tbody></tbody></table></div>
+<div class="scroll"><table id="suppliers"><thead><tr><th>Business</th><th>Contact</th><th>Location</th><th>Status</th><th>Wix account</th></tr></thead><tbody></tbody></table></div>
 
 <h2>Container listings</h2>
 <p><input id="ln" placeholder="Name" size="22"> <input id="lt" placeholder="Type, e.g. Refrigerated" size="22"> <input id="lw" placeholder="Wix item ID" size="22"> <button id="add">Add listing</button></p>
@@ -110,7 +110,11 @@ async function load() {
     const sb = body('suppliers');
     for (const s of suppliers) {
       row(sb, [join([s.businessName, s.details]), join([s.contactName, s.email, s.phone]), s.location,
-        picker(same(['PENDING', 'VERIFIED', 'REJECTED', 'SUSPENDED']), s.status, (v) => api('PATCH', 'suppliers/' + s.id, { status: v }))]);
+        picker(same(['PENDING', 'VERIFIED', 'REJECTED', 'SUSPENDED']), s.status, (v) => api('PATCH', 'suppliers/' + s.id, { status: v })),
+        button(s.wixMemberId ? 'Linked. Change' : 'Link account', () => {
+          const id = prompt('Wix member ID for ' + s.businessName + ' (leave empty to remove). Only link it once you know it is really them.', s.wixMemberId || '');
+          if (id !== null) act(() => api('PATCH', 'suppliers/' + s.id, { wixMemberId: id }));
+        })]);
     }
     const lb = body('listings');
     for (const l of listings) {

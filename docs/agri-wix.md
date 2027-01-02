@@ -47,3 +47,40 @@ Wix backend calls can share addresses.
 The payment link collects the first month plus delivery. Later months, supplier
 payouts, refunds and bank disputes are handled by hand in Stripe.
 Do not pay a supplier until the rental shows ACTIVE.
+
+## Supplier dashboard
+
+Read only. Each supplier sees their status, the requests assigned to them and
+their own quotes. Needs `AGRI_SUPPLIER_KEY` on tfarms-backend (a new random value,
+not the intake key), saved in Wix Secrets Manager under the same name.
+
+`backend/supplier.web.js`
+
+```js
+import { Permissions, webMethod } from 'wix-web-module';
+import { fetch } from 'wix-fetch';
+import { getSecret } from 'wix-secrets-backend';
+import { currentMember } from 'wix-members-backend';
+
+const API = 'https://api.tfarmsdigitalbank.com/api/agri/supplier';
+
+// The member ID is read here on the server. Never accept it from the page.
+export const supplierData = webMethod(Permissions.SiteMember, async () => {
+  const member = await currentMember.getMember();
+  const headers = {
+    'x-agri-supplier-key': await getSecret('AGRI_SUPPLIER_KEY'),
+    'x-wix-member-id': member._id,
+  };
+  const me = await fetch(`${API}/me`, { headers });
+  if (me.status === 404) return { linked: false, accountId: member._id };
+  if (!me.ok) throw new Error('Supplier data is not available');
+  const requests = await fetch(`${API}/requests`, { headers });
+  if (!requests.ok) throw new Error('Supplier data is not available');
+  return { linked: true, profile: await me.json(), requests: await requests.json() };
+});
+```
+
+To link an account: the dashboard shows an unlinked member their `accountId`.
+They send it to TFarms, and staff press "Link account" next to the supplier on
+`/agri-admin`. Customer details appear only for a VERIFIED supplier's assigned,
+open requests.

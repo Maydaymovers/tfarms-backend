@@ -133,7 +133,56 @@ export class AgriService {
 
   async updateSupplier(id: string, dto: UpdateSupplierDto) {
     await this.found(this.prisma.containerSupplier.findUnique({ where: { id } }), 'Supplier');
-    return this.prisma.containerSupplier.update({ where: { id }, data: { status: dto.status } });
+    return this.unique(
+      () => this.prisma.containerSupplier.update({
+        where: { id },
+        data: { status: dto.status, wixMemberId: dto.wixMemberId === '' ? null : dto.wixMemberId },
+      }),
+      'Another supplier already uses that Wix member ID',
+    );
+  }
+
+  async supplierProfile(memberId: string | undefined) {
+    const { businessName, status } = await this.supplierOf(memberId);
+    return { businessName, status };
+  }
+
+  /**
+   * Only requests currently assigned to this supplier, and only their own quotes.
+   * Staff notes are never included.
+   */
+  async supplierRequests(memberId: string | undefined) {
+    const supplier = await this.supplierOf(memberId);
+    if (supplier.status !== ContainerSupplierStatus.VERIFIED) return [];
+    const rows = await this.prisma.containerRentalRequest.findMany({
+      where: { supplierId: supplier.id, status: { not: ContainerRequestStatus.CLOSED } },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+      select: {
+        id: true, status: true, customerName: true, email: true, phone: true, location: true,
+        startDate: true, durationMonths: true, quantity: true, message: true, createdAt: true,
+        listing: { select: { name: true } },
+        quotes: {
+          where: { supplierId: supplier.id },
+          orderBy: { createdAt: 'asc' },
+          select: {
+            monthlyRate: true, deliveryFee: true, currency: true, takeRatePct: true,
+            status: true, rental: { select: { status: true } },
+          },
+        },
+      },
+    });
+    return rows.map((r) => ({ ...r, quotes: r.quotes.map((q) => ({ ...q, ...quoteSplit(q) })) }));
+  }
+
+  private async supplierOf(memberId: string | undefined) {
+    const wixMemberId = memberId?.trim();
+    // An empty value must never reach the query, where it could match loosely.
+    const supplier = wixMemberId
+      ? await this.prisma.containerSupplier.findUnique({ where: { wixMemberId } })
+      : null;
+    if (!supplier) throw new NotFoundException('No supplier is linked to this account');
+    return supplier;
   }
 
   async updateRequest(id: string, dto: UpdateRequestDto) {
@@ -194,12 +243,12 @@ export class AgriService {
     }
   }
 
-  private async unique<T>(write: () => Promise<T>): Promise<T> {
+  private async unique<T>(write: () => Promise<T>, taken = 'Another container already uses that Wix item ID'): Promise<T> {
     try {
       return await write();
     } catch (err) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
-        throw new ConflictException('Another container already uses that Wix item ID');
+        throw new ConflictException(taken);
       }
       throw err;
     }
