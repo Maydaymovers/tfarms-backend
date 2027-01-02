@@ -1,6 +1,7 @@
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { ExecutionContext } from '@nestjs/common';
+import { SupplierKeyGuard } from './supplier-key.guard';
 import { IntakeKeyGuard } from './intake-key.guard';
 import { ApiKeyGuard } from '../auth/api-key.guard';
 import { AgriAdminController } from './agri-admin.controller';
@@ -57,6 +58,18 @@ describe('AgriInfrastructure', () => {
     expect(() => guard.canActivate(ctx({ 'x-agri-intake-key': 'no' }))).toThrow('Invalid intake key');
     expect(guard.canActivate(ctx({ 'x-agri-intake-key': 'secret' }))).toBe(true);
     delete process.env.AGRI_INTAKE_KEY;
+  });
+
+  it('keeps supplier routes off without a key, and checks it', () => {
+    const ctx = (headers: object) =>
+      ({ switchToHttp: () => ({ getRequest: () => ({ headers }) }) }) as unknown as ExecutionContext;
+    const guard = new SupplierKeyGuard();
+    delete process.env.AGRI_SUPPLIER_KEY;
+    expect(() => guard.canActivate(ctx({}))).toThrow('not set up');
+    process.env.AGRI_SUPPLIER_KEY = 'secret';
+    expect(() => guard.canActivate(ctx({ 'x-agri-supplier-key': 'no' }))).toThrow('Invalid supplier key');
+    expect(guard.canActivate(ctx({ 'x-agri-supplier-key': 'secret' }))).toBe(true);
+    delete process.env.AGRI_SUPPLIER_KEY;
   });
 
   it('stores nothing when the honeypot is filled', async () => {

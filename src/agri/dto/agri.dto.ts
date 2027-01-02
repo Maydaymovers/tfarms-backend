@@ -52,7 +52,9 @@ export class UpdateListingDto {
 }
 
 export class UpdateSupplierDto {
-  @IsEnum(ContainerSupplierStatus) status!: ContainerSupplierStatus;
+  @IsOptional() @IsEnum(ContainerSupplierStatus) status?: ContainerSupplierStatus;
+  /** "" removes the link. */
+  @Transform(trim) @IsOptional() @IsString() @MaxLength(100) wixMemberId?: string;
 }
 
 export class UpdateRequestDto {

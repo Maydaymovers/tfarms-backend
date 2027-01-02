@@ -314,6 +314,8 @@ model ContainerSupplier {
   phone        String?
   location     String?
   details      String?
+  // Set by TFarms staff: the Wix member who may see this supplier's records.
+  wixMemberId  String?                  @unique
   status       ContainerSupplierStatus  @default(PENDING)
   createdAt    DateTime                 @default(now())
   updatedAt    DateTime                 @updatedAt
