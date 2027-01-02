@@ -15,6 +15,18 @@ const publicListing = {
   specifications: true, availability: true,
 } satisfies Prisma.ContainerListingSelect;
 
+/**
+ * TFarms' cut comes out of the monthly rent, so the customer pays the quoted rate.
+ * The delivery fee passes to the supplier in full.
+ */
+export function quoteSplit(quote: { monthlyRate: Prisma.Decimal; takeRatePct: Prisma.Decimal }) {
+  const tfarmsMonthly = quote.monthlyRate.mul(quote.takeRatePct).div(100).toDecimalPlaces(2);
+  return {
+    tfarmsMonthly: tfarmsMonthly.toFixed(2),
+    supplierMonthly: quote.monthlyRate.minus(tfarmsMonthly).toFixed(2),
+  };
+}
+
 @Injectable()
 export class AgriService {
   // Wix backend code calls from Wix's own servers, so many customers can share
@@ -102,8 +114,8 @@ export class AgriService {
     return this.unique(() => this.prisma.containerListing.update({ where: { id }, data: dto }));
   }
 
-  requests() {
-    return this.prisma.containerRentalRequest.findMany({
+  async requests() {
+    const rows = await this.prisma.containerRentalRequest.findMany({
       orderBy: { createdAt: 'desc' },
       take: 500,
       include: {
@@ -112,6 +124,7 @@ export class AgriService {
         quotes: { orderBy: { createdAt: 'asc' } },
       },
     });
+    return rows.map((r) => ({ ...r, quotes: r.quotes.map((q) => ({ ...q, ...quoteSplit(q) })) }));
   }
 
   suppliers() {
@@ -147,7 +160,7 @@ export class AgriService {
         data: { status: ContainerRequestStatus.QUOTED, supplierId: dto.supplierId },
       }),
     ]);
-    return quote;
+    return { ...quote, ...quoteSplit(quote) };
   }
 
   /** Records the customer's answer. No charge and no rental is created here. */

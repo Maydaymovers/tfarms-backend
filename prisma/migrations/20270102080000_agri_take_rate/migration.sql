@@ -1,0 +1,1 @@
+ALTER TABLE "ContainerQuote" ADD COLUMN "takeRatePct" DECIMAL(5,2) NOT NULL DEFAULT 10;

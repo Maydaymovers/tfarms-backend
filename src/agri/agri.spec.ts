@@ -2,7 +2,8 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { ApiKeyGuard } from '../auth/api-key.guard';
 import { AgriAdminController } from './agri-admin.controller';
-import { AgriService } from './agri.service';
+import { Prisma } from '@prisma/client';
+import { AgriService, quoteSplit } from './agri.service';
 import { RentalRequestDto } from './dto/agri.dto';
 
 const valid = { customerName: 'Test', email: 't@example.com', location: 'Boise, ID' };
@@ -17,6 +18,11 @@ describe('AgriInfrastructure', () => {
     expect(await validate(plainToInstance(RentalRequestDto, { ...valid, phone: '', startDate: '' }))).toHaveLength(0);
     const bad = await validate(plainToInstance(RentalRequestDto, { ...valid, email: 'no', quantity: 0 }));
     expect(bad.map((e) => e.property).sort()).toEqual(['email', 'quantity']);
+  });
+
+  it('takes 10% of the monthly rate out of the supplier share', () => {
+    const split = quoteSplit({ monthlyRate: new Prisma.Decimal('450'), takeRatePct: new Prisma.Decimal(10) });
+    expect(split).toEqual({ tfarmsMonthly: '45.00', supplierMonthly: '405.00' });
   });
 
   it('stores nothing when the honeypot is filled', async () => {
