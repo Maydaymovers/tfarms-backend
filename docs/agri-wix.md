@@ -29,3 +29,16 @@ with its Wix item ID. A request with an unknown ID is still saved.
 
 Limits: 30 submissions per hour per calling address and 200 per hour in total.
 Wix backend calls can share addresses.
+
+## Stripe (test mode)
+
+1. Stripe dashboard, test mode: copy the secret key (`sk_test_...`).
+2. Add a webhook endpoint `https://api.tfarmsdigitalbank.com/api/agri/stripe/webhook`
+   for `checkout.session.completed`, `checkout.session.async_payment_succeeded`
+   and `checkout.session.async_payment_failed`; copy its signing secret (`whsec_...`).
+3. Turn on ACH Direct Debit under payment methods.
+4. Add `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` in Railway, tfarms-backend, Variables.
+
+The payment link collects the first month plus delivery. Later months, supplier
+payouts, refunds and bank disputes are handled by hand in Stripe.
+Do not pay a supplier until the rental shows ACTIVE.

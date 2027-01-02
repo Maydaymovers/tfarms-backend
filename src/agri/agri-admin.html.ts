@@ -53,6 +53,41 @@ async function act(fn) {
   try { await fn(); await load(); say('Saved.', 'ok'); }
   catch (e) { await load(); say(e.message, 'warn'); }
 }
+function button(label, fn) {
+  const b = document.createElement('button'); b.textContent = label; b.onclick = fn; return b;
+}
+function ask(text) {
+  const v = prompt(text); return v === null || v.trim() === '' ? null : Number(v);
+}
+// What the customer needs, then the quotes and their next step.
+function needs(r, text) {
+  const box = document.createElement('div');
+  const line = (t) => { const d = document.createElement('div'); d.textContent = t; box.appendChild(d); return d; };
+  line(text);
+  for (const q of r.quotes) {
+    const d = line('Quote $' + q.monthlyRate + '/mo, delivery $' + q.deliveryFee + ' (' + q.status + '). TFarms $' + q.tfarmsMonthly + ', supplier $' + q.supplierMonthly + (q.rental ? '. Rental: ' + q.rental.status : ''));
+    if (q.status === 'DRAFT' || q.status === 'SENT') {
+      d.append(' ', button('Customer approved', () => act(() => api('PATCH', 'quotes/' + q.id, { status: 'APPROVED' }))));
+    }
+    if (q.status === 'APPROVED' && (!q.rental || q.rental.status === 'PENDING_PAYMENT')) {
+      d.append(' ', button('Get payment link', async () => {
+        try {
+          const { url } = await api('POST', 'quotes/' + q.id + '/payment-link');
+          await load(); prompt('Send this link to the customer (test mode, good for 24 hours):', url);
+        } catch (e) { say(e.message, 'warn'); }
+      }));
+    }
+  }
+  if (r.supplierId && r.status !== 'APPROVED' && r.status !== 'CLOSED') {
+    box.appendChild(button('Add quote', () => {
+      const monthlyRate = ask('Monthly rent in USD');
+      if (monthlyRate === null) return;
+      const deliveryFee = ask('Delivery fee in USD (0 for none)') || 0;
+      act(() => api('POST', 'quotes', { requestId: r.id, supplierId: r.supplierId, monthlyRate, deliveryFee }));
+    }));
+  }
+  return box;
+}
 async function load() {
   sessionStorage.setItem('k', keyEl.value);
   try {
@@ -67,7 +102,7 @@ async function load() {
         new Date(r.createdAt).toLocaleString(),
         join([r.customerName, r.email, r.phone]),
         r.listing ? r.listing.name : (r.wixItemId ? 'Unmatched Wix item ' + r.wixItemId : 'Not chosen'),
-        join([r.quantity + ' x, ' + r.location, r.startDate && 'From ' + r.startDate.slice(0, 10), r.durationMonths && r.durationMonths + ' months', r.message, ...r.quotes.map((q) => 'Quote $' + q.monthlyRate + '/mo (' + q.status + '): TFarms $' + q.tfarmsMonthly + ', supplier $' + q.supplierMonthly)]),
+        needs(r, join([r.quantity + ' x, ' + r.location, r.startDate && 'From ' + r.startDate.slice(0, 10), r.durationMonths && r.durationMonths + ' months', r.message])),
         picker(options, r.supplierId || '', (v) => v ? api('PATCH', 'rental-requests/' + r.id, { supplierId: v }) : Promise.resolve()),
         picker(same(['NEW', 'REVIEWING', 'QUOTED', 'APPROVED', 'CLOSED']), r.status, (v) => api('PATCH', 'rental-requests/' + r.id, { status: v })),
       ]);
