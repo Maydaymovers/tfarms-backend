@@ -12,6 +12,7 @@ import { PaypalModule } from './paypal/paypal.module';
 import { QuickbooksModule } from './quickbooks/quickbooks.module';
 import { OrdersModule } from './orders/orders.module';
 import { AdminModule } from './admin/admin.module';
+import { AgriModule } from './agri/agri.module';
 
 export function getCorsOptions() {
   return {
@@ -20,6 +21,6 @@ export function getCorsOptions() {
 }
 
 @Module({
-  imports: [PrismaModule, AuthModule, PayoutsModule, LedgerModule, HealthModule, VendorsModule, VendorOnboardingModule, HotelsModule, SignupModule, PaypalModule, QuickbooksModule, OrdersModule, AdminModule],
+  imports: [PrismaModule, AuthModule, PayoutsModule, LedgerModule, HealthModule, VendorsModule, VendorOnboardingModule, HotelsModule, SignupModule, PaypalModule, QuickbooksModule, OrdersModule, AdminModule, AgriModule],
 })
 export class AppModule {}
