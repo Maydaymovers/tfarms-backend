@@ -253,3 +253,126 @@ model Order {
   @@index([vendorId])
   @@index([status])
 }
+
+// ---- AgriInfrastructure: container rentals. Deliberately has no relation to
+// hotels, vendors, orders or payouts.
+
+enum ContainerAvailability {
+  AVAILABLE
+  LIMITED
+  UNAVAILABLE
+}
+
+enum ContainerSupplierStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+  SUSPENDED
+}
+
+enum ContainerRequestStatus {
+  NEW
+  REVIEWING
+  QUOTED
+  APPROVED
+  CLOSED
+}
+
+enum ContainerQuoteStatus {
+  DRAFT
+  SENT
+  APPROVED
+  DECLINED
+}
+
+enum ContainerRentalStatus {
+  PENDING_PAYMENT
+  ACTIVE
+  ENDED
+  CANCELLED
+}
+
+model ContainerListing {
+  id             String                   @id @default(uuid())
+  wixItemId      String?                  @unique
+  name           String
+  containerType  String
+  lengthFt       Int?
+  specifications String?
+  availability   ContainerAvailability    @default(AVAILABLE)
+  published      Boolean                  @default(true)
+  createdAt      DateTime                 @default(now())
+  updatedAt      DateTime                 @updatedAt
+  requests       ContainerRentalRequest[]
+}
+
+model ContainerSupplier {
+  id           String                   @id @default(uuid())
+  businessName String
+  contactName  String
+  email        String                   @unique
+  phone        String?
+  location     String?
+  details      String?
+  status       ContainerSupplierStatus  @default(PENDING)
+  createdAt    DateTime                 @default(now())
+  updatedAt    DateTime                 @updatedAt
+  requests     ContainerRentalRequest[]
+  quotes       ContainerQuote[]
+}
+
+model ContainerRentalRequest {
+  id             String                 @id @default(uuid())
+  listingId      String?
+  listing        ContainerListing?      @relation(fields: [listingId], references: [id])
+  // Kept even when no listing matches it yet, so no inquiry is lost.
+  wixItemId      String?
+  customerName   String
+  email          String
+  phone          String?
+  location       String
+  startDate      DateTime?              @db.Date
+  durationMonths Int?
+  quantity       Int                    @default(1)
+  message        String?
+  status         ContainerRequestStatus @default(NEW)
+  supplierId     String?
+  supplier       ContainerSupplier?     @relation(fields: [supplierId], references: [id])
+  adminNotes     String?
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
+  quotes         ContainerQuote[]
+
+  @@index([status, createdAt])
+}
+
+model ContainerQuote {
+  id          String                 @id @default(uuid())
+  requestId   String
+  request     ContainerRentalRequest @relation(fields: [requestId], references: [id])
+  supplierId  String
+  supplier    ContainerSupplier      @relation(fields: [supplierId], references: [id])
+  monthlyRate Decimal                @db.Decimal(12, 2)
+  deliveryFee Decimal                @default(0) @db.Decimal(12, 2)
+  currency    String                 @default("USD")
+  notes       String?
+  status      ContainerQuoteStatus   @default(DRAFT)
+  createdAt   DateTime               @default(now())
+  updatedAt   DateTime               @updatedAt
+  rental      ContainerRental?
+
+  @@index([requestId])
+}
+
+// Prepared for later. Nothing writes this table and nothing charges.
+model ContainerRental {
+  id              String                @id @default(uuid())
+  quoteId         String                @unique
+  quote           ContainerQuote        @relation(fields: [quoteId], references: [id])
+  status          ContainerRentalStatus @default(PENDING_PAYMENT)
+  startDate       DateTime?             @db.Date
+  endDate         DateTime?             @db.Date
+  stripeReference String?
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+}
