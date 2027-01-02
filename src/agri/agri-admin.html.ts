@@ -67,7 +67,7 @@ async function load() {
         new Date(r.createdAt).toLocaleString(),
         join([r.customerName, r.email, r.phone]),
         r.listing ? r.listing.name : (r.wixItemId ? 'Unmatched Wix item ' + r.wixItemId : 'Not chosen'),
-        join([r.quantity + ' x, ' + r.location, r.startDate && 'From ' + r.startDate.slice(0, 10), r.durationMonths && r.durationMonths + ' months', r.message]),
+        join([r.quantity + ' x, ' + r.location, r.startDate && 'From ' + r.startDate.slice(0, 10), r.durationMonths && r.durationMonths + ' months', r.message, ...r.quotes.map((q) => 'Quote $' + q.monthlyRate + '/mo (' + q.status + '): TFarms $' + q.tfarmsMonthly + ', supplier $' + q.supplierMonthly)]),
         picker(options, r.supplierId || '', (v) => v ? api('PATCH', 'rental-requests/' + r.id, { supplierId: v }) : Promise.resolve()),
         picker(same(['NEW', 'REVIEWING', 'QUOTED', 'APPROVED', 'CLOSED']), r.status, (v) => api('PATCH', 'rental-requests/' + r.id, { status: v })),
       ]);

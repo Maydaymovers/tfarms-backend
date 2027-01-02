@@ -355,6 +355,8 @@ model ContainerQuote {
   monthlyRate Decimal                @db.Decimal(12, 2)
   deliveryFee Decimal                @default(0) @db.Decimal(12, 2)
   currency    String                 @default("USD")
+  // TFarms share of the monthly rate, fixed when the quote is made.
+  takeRatePct Decimal                @default(10) @db.Decimal(5, 2)
   notes       String?
   status      ContainerQuoteStatus   @default(DRAFT)
   createdAt   DateTime               @default(now())
